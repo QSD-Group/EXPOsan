@@ -197,6 +197,7 @@ def create_system(
         settler_kwargs=None,
         init_conds=None,
         aeration_processes=(),
+        bsm1_stoichiometry=False,
         ):
     '''
     Create the system as described in Benchmark Simulation Model No.1.
@@ -216,6 +217,12 @@ def create_system(
         Keyword arguments for influent.
     asm_kwargs : dict
         Keyword arguments for the ASM model (ASM1 or ASM2d).
+    bsm1_stoichiometry : bool
+        If True, use the rounded stoichiometric constants specified in the BSM1 report
+        (2.86 and 4.57 in anoxic and autotrophic growth, respectively) instead of
+        the exact values (20/7 and 32/7) used by default; only applies to ASM1 when
+        `asm_kwargs` is not given, and also use BSM1's alkalinity convention
+        (12 g C and 14 g N per mol).
     settler_kwargs : dict
         Keyword arguments for the clarifier.
     init_conds : dict or DataFrame
@@ -230,8 +237,15 @@ def create_system(
     # Components and stream
     kind = suspended_growth_model.lower().replace('-', '').replace('_', '')
     asm_kwargs = asm_kwargs or default_asm_kwargs[kind]
+    if bsm1_stoichiometry and kind == 'asm1' and asm_kwargs is default_asm_kwargs[kind]:
+        asm_kwargs = {**asm_kwargs, 'path': os.path.join(data_path, '_asm1_bsm1.tsv')}
     if kind == 'asm1':
-        pc.create_asm1_cmps()
+        cmps = pc.create_asm1_cmps()
+        if bsm1_stoichiometry:
+            # BSM1 alkalinity convention: 12 g C and 14 g N per mol, rather than exact atomic weights
+            cmps.S_ALK.i_charge = -1/12
+            cmps.S_NO.i_charge = -1/14
+            cmps.S_NH.i_charge = 1/14
         asm = pc.ASM1(**asm_kwargs)
         DO_ID = 'S_O'
         Temp = 273.15+20

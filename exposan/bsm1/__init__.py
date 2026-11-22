@@ -27,7 +27,8 @@ from .system import *
 _system_loaded = False
 def load(reload=False, suspended_growth_model='ASM1', reactor_model='CSTR', 
          inf_kwargs=None, asm_kwargs=None, settler_kwargs=None, 
-         init_conds=None, aeration_processes=(), t_span=(0, 10), method='BDF',
+         init_conds=None, aeration_processes=(), bsm1_stoichiometry=False,
+         t_span=(0, 10), method='BDF',
          simulate=False, **simulation_kwargs):
     global _system_loaded
     if not _system_loaded: reload = True
@@ -41,6 +42,7 @@ def load(reload=False, suspended_growth_model='ASM1', reactor_model='CSTR',
             settler_kwargs=settler_kwargs,
             init_conds=init_conds,
             aeration_processes=aeration_processes,
+            bsm1_stoichiometry=bsm1_stoichiometry,
             )
         if simulate:
             sys.simulate(t_span=t_span, method=method, **simulation_kwargs)

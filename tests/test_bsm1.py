@@ -11,7 +11,7 @@ Please refer to https://github.com/QSD-Group/EXPOsan/blob/main/LICENSE.txt
 for license details.
 '''
 
-__all__ = ('test_bsm1',)
+__all__ = ('test_bsm1', 'test_bsm1_stoichiometry')
 
 def test_bsm1():
     from numpy.testing import assert_allclose as ac
@@ -222,6 +222,34 @@ def test_bsm1():
     ac(val, cmps.kwarray(sludge_ss)[:-1], rtol=rtol, atol=atol)
     
     ac(u.C1._state[-10:], c1tss_ss, rtol=rtol)
+
+def test_bsm1_stoichiometry():
+    # `bsm1_stoichiometry=True` uses the rounded constants and alkalinity convention in the BSM1 report
+    from numpy.testing import assert_allclose as ac
+    from exposan import bsm1
+    Y_H, Y_A = 0.67, 0.24
+    
+    def get_asm(**kwargs):
+        bsm1.load(reload=True, **kwargs)
+        asm = bsm1.sys.flowsheet.unit.A1.suspended_growth_model
+        return asm, asm.stoichio_eval(), asm._components.index
+    
+    # Default: exact constants (20/7 and 32/7) and atomic weights
+    asm, stoichio, idx = get_asm()
+    ac(stoichio[1, idx('S_NO')], 7/20*(Y_H-1)/Y_H, rtol=1e-12)
+    ac(stoichio[2, idx('S_O')], (Y_A-32/7)/Y_A, rtol=1e-12)
+    ac(asm._components.S_ALK.i_charge, -1/12.0107, rtol=1e-12)
+    
+    # BSM1: 2.86, 4.57, and 12 g C and 14 g N per mol
+    asm, stoichio, idx = get_asm(bsm1_stoichiometry=True)
+    ac(stoichio[1, idx('S_NO')], (Y_H-1)/(2.86*Y_H), rtol=1e-12)
+    ac(stoichio[1, idx('S_N2')], (1-Y_H)/(2.86*Y_H), rtol=1e-12)
+    ac(stoichio[2, idx('S_O')], (Y_A-4.57)/Y_A, rtol=1e-12)
+    cmps = asm._components
+    ac((cmps.S_ALK.i_charge, cmps.S_NO.i_charge, cmps.S_NH.i_charge), (-1/12, -1/14, 1/14), rtol=1e-12)
+    
+    # Restore the default system for other tests
+    bsm1.load(reload=True)
 
 if __name__ == '__main__':
     test_bsm1()

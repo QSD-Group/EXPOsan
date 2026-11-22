@@ -31,6 +31,8 @@ Note that minor modifications have been made to ASM1, specifically:
     - Compared to the updated model [6]_, the ammonia limitation term was removed from the rate equations of the
       heterotrophic growth processes to be consistent with GPS-X and the MATLAB Simulink [2]_ implementation.
 
+By default, the stoichiometric constants and the alkalinity coefficients are calculated with exact atomic weights, which closes the COD and nitrogen balances. The BSM1 report [1]_ instead specifies the rounded constants 2.86 (anoxic growth) and 4.57 (autotrophic growth) rather than 20/7 and 32/7, and converts alkalinity with 12 g C and 14 g N per mol. As a result, the default steady state differs from the published BSM1 values by up to ~0.7% (e.g., 3.636 vs. 3.662 g N/m3 for S_NO in the second reactor, mostly from the rounded constants). To reproduce the benchmark, use ``bsm1.load(bsm1_stoichiometry=True)`` (or ``create_system(bsm1_stoichiometry=True)``), which uses ``data/_asm1_bsm1.tsv`` and the BSM1 alkalinity convention. Note that this only affects ASM1.
+
 The most updated version of ASM1 per Rieger et al. [6]_ is available in `QSDsan <https://github.com/QSD-Group/QSDsan/blob/main/qsdsan/processes>`_. You can choose to work with the updated version by changing the file path in the ``system.py`` script or replace the ``_asm1.tsv`` file with the one in `QSDsan <https://github.com/QSD-Group/QSDsan/tree/main/qsdsan/data/process_data>`_.
 
 
