@@ -11,7 +11,7 @@ Please refer to https://github.com/QSD-Group/EXPOsan/blob/main/LICENSE.txt
 for license details.
 '''
 
-__all__ = ('test_bsm1', 'test_bsm1_stoichiometry')
+__all__ = ('test_bsm1', 'test_bsm1_stoichiometry', 'test_bsm1_fixed_recycle')
 
 def test_bsm1():
     from numpy.testing import assert_allclose as ac
@@ -248,6 +248,20 @@ def test_bsm1_stoichiometry():
     cmps = asm._components
     ac((cmps.S_ALK.i_charge, cmps.S_NO.i_charge, cmps.S_NH.i_charge), (-1/12, -1/14, 1/14), rtol=1e-12)
     
+    # Restore the default system for other tests
+    bsm1.load(reload=True)
+
+def test_bsm1_fixed_recycle():
+    # The internal recycle of BSM1 (open loop) has a fixed flow rate, regardless of the influent
+    from numpy.testing import assert_allclose as ac
+    from exposan import bsm1
+    for factor in (1, 1.5):
+        bsm1.load(reload=True)
+        bsm1.sys.flowsheet.stream.wastewater.scale(factor)
+        bsm1.sys.simulate(t_span=(0, 0.1), method='BDF', state_reset_hook='reset_cache')
+        O3 = bsm1.sys.flowsheet.unit.O3
+        ac(O3.outs[0].state[-1], bsm1.system.Q_intr, rtol=1e-9)
+        ac(O3.outs[1].state[-1], O3._state[-1]-bsm1.system.Q_intr, rtol=1e-9)
     # Restore the default system for other tests
     bsm1.load(reload=True)
 

@@ -285,7 +285,7 @@ def create_system(
             A2 = su.CSTR('A2', A1-0, **an_kwargs)        
             O1 = su.CSTR('O1', A2-0, aeration=aer1, **ae_kwargs)
             O2 = su.CSTR('O2', O1-0, aeration=aer2, **ae_kwargs)
-            O3 = su.CSTR('O3', O2-0, [1-A1, 'treated'], split=[Q_intr, Q+Q_ras],
+            O3 = su.CSTR('O3', O2-0, [1-A1, 'treated'], fixed_flows={0: Q_intr},
                          aeration=aer3, **ae_kwargs)
             C1 = su.FlatBottomCircularClarifier('C1', O3-1, 
                                                 ['effluent', 2-A1, 'WAS'],
@@ -298,7 +298,7 @@ def create_system(
             A4 = su.CSTR('A4', A3-0, **an_kwargs)        
             O1 = su.CSTR('O1', A4-0, aeration=aer1, **ae_kwargs)
             O2 = su.CSTR('O2', O1-0, aeration=aer2, **ae_kwargs)
-            O3 = su.CSTR('O3', O2-0, [1-A3, 'treated'], split=[Q_intr, Q+Q_ras],
+            O3 = su.CSTR('O3', O2-0, [1-A3, 'treated'], fixed_flows={0: Q_intr},
                          aeration=aer3, **ae_kwargs)
             C1 = su.FlatBottomCircularClarifier('C1', O3-1, 
                                                 ['effluent', 1-A1, 'WAS'],
