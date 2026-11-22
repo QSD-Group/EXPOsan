@@ -26,7 +26,6 @@ from exposan.biogenic_refinery_context import data_path
   
 import math
 
-###TODO need to finalize these at the end
 __all__ = (
     'BiogenicRefineryCarbonizerBase',
     'BiogenicRefineryControls',    
@@ -104,41 +103,23 @@ class Biosolids(SanUnit):
         biosolids_FC = self.FC
         biosolids_AC = self.AC
         
-        # biosolids_tpy = 5000 # tons per year
         biosolids_tpy = self.biosolids_generated
         biosolids.F_mass = biosolids_tpy * 1000/(365*24*(1-biosolids_MC)) # F_mass in kg/hr
         
-        # #update density to be based on MC
-        # self.VM_db = 1 - self.AC - self.FC # fraction dry-basis
-
         flow_rate_db = biosolids.F_mass * (1 - biosolids_MC) # kg-db / hr
         
         biosolids.imass['AshContent'] = flow_rate_db * biosolids_AC # kg / hr
         biosolids.imass['FixedCarbon'] = flow_rate_db * biosolids_FC # kg / hr
         biosolids.imass['VolatileMatter'] = flow_rate_db * biosolids_VM  # kg / hr
         
-        # biosolids._AC = flow_rate_db * self.AC # kg / hr
-        # biosolids._FC = flow_rate_db * self.FC # kg / hr
-        # biosolids._VM = flow_rate_db * VM_db # kg / hr
-        
         biosolids.imass['H2O'] = biosolids.F_mass * biosolids_MC  # kg/hr
         biosolids._TN = flow_rate_db * self.N # kg / hr
-        #TODO need some estimates of COD for CH4 in drying
         biosolids._COD = biosolids.imass['VolatileMatter'] * 1.74 # CODt / VS = 1.74 Ahnert et. al., (2021).
         #TODO might need to use .imass['N'] instead of .TN too?
         
-        # biosolids_AC_percent = 100 * biosolids.imass['AshContent'] / flow_rate_db # %
-        # biosolids_FC_percent = 100 * biosolids.imass['FixedCarbon'] / flow_rate_db # %
         biosolids.F_mass =  (biosolids.imass['AshContent'] + biosolids.imass['FixedCarbon'] + 
             biosolids.imass['VolatileMatter'] + biosolids.imass['H2O'])  # kg/hr
         
-##TODO 
-# 1. (Done Stetson, Aaron to review) layer assumptions/calcs about drying onto HHX drying, Reviewed
-# 2. (Done Stetson, Aaron to review) layer assumptions/calcs about pyrolysis onto carbonizer base, Reviewed
-# 3. sizing of the system, i.e., multiple systems needed for more than solids loading to 1 BR, \
-    # Number of units needed = flow_rate_db/ (550 / 20 * .65) # assuming one unit is capable of treating 550 kg/day (35% moisture based on 20 hr of run time)
-# units: (flow_rate_db kg-db/hr) / (550 kg biosolids/d * 1d/20h * .65 kg dry solids/kg solids@35% MC)
-# 4. add conversion of VS to COD in biosoilds then pass COD throughout. 
 
 
 
@@ -261,7 +242,6 @@ class BiogenicRefineryCarbonizerBase(SanUnit):
         elif 700 < self.pyrolysis_temp <= 799:
             VM_biochar_percent = self.VM_biochar_percent_700
         else:
-            # print("temp not in range of 500-799")
             raise ValueError("temp not in range of 500-799")
             
         # Calculate biochar fixed carbon content using AC and VM
@@ -278,10 +258,8 @@ class BiogenicRefineryCarbonizerBase(SanUnit):
         biosolids_AC_percent = waste.imass['AshContent'] / (waste.imass['FixedCarbon'] + waste.imass['VolatileMatter'] + waste.imass['AshContent']) * 100 #%
         biosolids_FC_percent = waste.imass['FixedCarbon'] / (waste.imass['FixedCarbon'] + waste.imass['VolatileMatter'] + waste.imass['AshContent']) * 100 #%
         
-        # recalculate biosolids_AC_percent and biosolids_FC_percent
+        # Biosolids higher heating value from ash and fixed carbon content
         self.HHV = (259.83 * (biosolids_AC_percent + biosolids_FC_percent) - 2454.76) / 1000 # MJ/kg db from Thipkhunthod et. al., (2005)
-        
-        # TODO Calculate biochar energy, calculate feedstock sludge energy, calculate drying energy requirement
         
         Q_biochar = biochar_dry_mass_flow * self.biochar_hhv           # MJ/hr
         Q_biosolids = dry_mass_flow * self.HHV # MJ/hr 
@@ -289,9 +267,9 @@ class BiogenicRefineryCarbonizerBase(SanUnit):
         #converts kJ/hr to MJ/hr
         Q_drying = waste.source.Q_drying / 1000            # MJ/hr
         
-        # TODO Calculate combined Energy Conversion Efficiency (%) needed to self-sustain drying requirement.
-        
-        self.ECE = 100 * Q_drying / (Q_biosolids - Q_biochar)    # Q_drying
+        # Energy Conversion Efficiency needed to self-sustain the drying requirement,
+        # reported as a ratio: drying demand / energy available (biosolids HHV - biochar HHV)
+        self.ECE = Q_drying / (Q_biosolids - Q_biochar)    # - (ratio, not %)
 
         # Calculate biochar volume (assuming density of 300 kg/m3 for biochar with 2% MC)
         biochar_density = 300  # kg/m3
@@ -303,38 +281,23 @@ class BiogenicRefineryCarbonizerBase(SanUnit):
    
         biochar.imass['C'] = C_biochar
         
-        # Calculate ash-free carbon content
-        Cafb = (0.474 * VM_biochar_percent + 0.963 * FC_biochar_percent + 0.067 * AC_biochar_percent) / (100 - AC_biochar_percent)  # Klasson 2017
-
-        # Calculate feedstock carbon content
-        C_feedstock = -0.50 * (ACf * 100) + 54.51  # % Krueger et al. 2021)
-
-        # Calculate recalcitrance index
-        R50 = 0.17 * Cafb + 0.00479  # Klasson 2017
-
-        # Calculate carbon sequestration potential
-        CS = self.char_yield_db_percent * (C_biochar * 100) * R50 / C_feedstock  # % Zhao et al. 2013
+        # Sequesterable (persistent) carbon in biochar, replacing the earlier
+        # R50 recalcitrance index (Klasson 2017) and Zhao et al. 2013 CS approach.
+        # Woolf et al. 2021 / IPCC 2019 Refinement, Vol. 4, Ch. 2, Appendix 4:
+        #   CS = M_biochar (dry) * Fc * Fperm
+        #   Fc: organic C fraction of biochar (sewage sludge, medium/high T), Woolf 2021 Table 2
+        #   Fperm: fraction of biochar C remaining after 100 yr (14.9 C), Woolf 2021 Table 3
+        biochar_dry_tpy = biochar_dry_mass_flow * 24 * 365 / 1000  # dry ton biochar/year
 
         # Set additional biochar properties
-        
-        biochar_carbon_content = C_biochar  # frac
-        biochar_carbon_sequestration_ratio = CS  # %
-        self.biochar_sequesterable_carbon = CS/100 * C_feedstock/100 * dry_mass_flow * 24 * 365 / 1000 # ton seq. C/year
+        biochar_carbon_content = C_biochar  # frac (Klasson 2017, retained for reference only)
+        self.biochar_sequesterable_carbon = biochar_dry_tpy * self.biochar_Fc * self.biochar_Fperm  # ton seq. C/year
         biochar.F_mass = biochar_mass_flow  # kg/hr
         
-        #TODO layer other assumptions on biochar here, 
-        # need to add estimate for ash content here
-
         # Daily run time for the influent waste
         # One unit is capable of treating 550 kg/d (35% moisture based on 20 hr of run time) or 18 kg dry/hr
         self.daily_run_time = hpd = 20 # hr/d
         self.uptime_ratio = hpd / 24 # ratio of uptime (all items are per hour)
-
-        # # Energy balance, not really being used
-        # thermal_energy_from_feedstock = waste.F_mass * (1-mc) * self.dry_feces_heat_of_combustion # MJ/hr
-        # # Calculate thermal energy entering and thermal energy required to dry off water
-        # heat_needed_to_dry_0 = waste.F_mass * mc * self.energy_required_to_dry_sludge # MJ/hr
-        # self.net_thermal_energy_in = thermal_energy_from_feedstock  - heat_needed_to_dry_0 # MJ/hr
 
         # N2O emissions
         N_to_gas = waste.imass['N'] * self.pyrolysis_N_loss # kg N / hr
@@ -774,10 +737,7 @@ class BiogenicRefineryHHXdryer(SanUnit):
        
         self.Q_drying_norm = self.Q_drying / (m_dried_sludge) #kJ/kg-biosolids-db or MJ/ton
         
-        # Calculate new volumetric flow rate based on reduced water content
-        #TODO is this part needed? does vol matter here? ANS: I think this is needed to ensure the 
-        #proper mass flows to the pyrolysis unit. Only moisture content should be reduced, but if those are automatically
-        #streamlined to the next unit then this would be redundant
+        # Recalculate mass and volumetric flow of the dried feedstock passed to the carbonizer
         
         total_mass_out = waste_out.imass['AshContent'] + waste_out.imass['FixedCarbon']+ waste_out.imass['VolatileMatter'] + waste_out.imass['H2O']  # kg/hr
         density = 1000  # kg/m3 (assuming same density)

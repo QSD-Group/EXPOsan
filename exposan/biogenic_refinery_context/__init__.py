@@ -49,11 +49,15 @@ def cost_per_ton_biochar(model):
     if biochar_mass == 0:
         return np.nan
     total_cost = model.system.TEA.AOC + get_scaled_capital(model.system.TEA) + model.system.TEA.annual_labor - model.system.TEA.sales
-    # print("AOC:", model.system.TEA.AOC)
-    # print("scaled capital:", get_scaled_capital(model.system.TEA))
-    # print("labor:", model.system.TEA.annual_labor)    
-    # print("sales:", model.system.TEA.sales)
     return total_cost / biochar_mass
+
+def cost_per_ton_CO2eq_sequestered(model):
+    # Annual net cost (same basis as cost_per_ton_biochar) divided by annual CO2-eq sequestered in biochar
+    seq_CO2eq = model.system.flowsheet.unit.A4.biochar_sequesterable_carbon * 44/12  # ton CO2-eq/yr
+    if seq_CO2eq == 0:
+        return np.nan
+    total_cost = model.system.TEA.AOC + get_scaled_capital(model.system.TEA) + model.system.TEA.annual_labor - model.system.TEA.sales
+    return total_cost / seq_CO2eq  # USD/ton CO2-eq
 
 def gwp_per_ton_biosolids(model):
     LCA = model.system.LCA
@@ -90,7 +94,7 @@ def drying_cost(model):
     return MJ_per_year * price_per_MJ / biochar_mass #USD/ton biochar
 def energy_conversion_efficiency(model):
     system = model.system
-    return system.flowsheet.unit.A4.ECE             #ECE %
+    return system.flowsheet.unit.A4.ECE             #ECE, ratio (drying demand / energy available)
 def char_yield(model):
     system = model.system
     return system.flowsheet.unit.A4.char_yield_db_percent

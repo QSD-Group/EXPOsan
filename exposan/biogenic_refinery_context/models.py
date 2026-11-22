@@ -41,7 +41,6 @@ from exposan.biogenic_refinery_context import (
     data_path, #as br_data_path,
     br_path,
     results_path,
-    #get_decay_k, not found in _init, commented for now #TODO
     get_LCA_metrics,
     get_TEA_metrics,
     get_sustainability_indicators,
@@ -51,6 +50,7 @@ from exposan.biogenic_refinery_context import (
 
 from . import (
     cost_per_ton_biochar,
+    cost_per_ton_CO2eq_sequestered,
     gwp_per_ton_biosolids,
     biochar_generated,
     sequesterable_carbon,
@@ -76,14 +76,7 @@ def add_metrics(model):
     br._load_lca_data()
     system = model.system
     # Sustainability indicators
-    ##TODO need to define this function in _init_ and add other indicators of interest here. 
     funcs = get_sustainability_indicators(system)
-    
-    # model.TEA = TEA(
-    # system=model.system,
-    # discount_rate = 0.05,
-    # lifetime = 20,
-# )
     
     metrics = [
         Metric('Cost per ton biochar', lambda: cost_per_ton_biochar(model), 'USD/ton biochar'),
@@ -92,23 +85,13 @@ def add_metrics(model):
         Metric('Sequesterable carbon', lambda: sequesterable_carbon(model), 'ton C/yr'),
         Metric('Drying requirement', lambda: drying_requirement(model), 'MJ/ton biosolids'),
         Metric('Drying cost normalized', lambda: drying_cost(model), 'USD/ton biochar'),
-        Metric('Energy Conversion Efficiency', lambda: energy_conversion_efficiency(model), '%'),
+        Metric('Cost per ton CO2-eq sequestered', lambda: cost_per_ton_CO2eq_sequestered(model), 'USD/ton CO2-eq'),
+        Metric('Energy Conversion Efficiency', lambda: energy_conversion_efficiency(model), '-'),
         Metric('Char Yield (db %)', lambda: char_yield(model), '%'),
         Metric('Ash Content Feedstock (db %)', lambda: ash_content_feedstock(model), '%'),
         Metric('Moisture Content Feedstock', lambda: moisture_content_feedstock(model), '%'),
         Metric('Biosolids HHV', lambda: biosolids_HHV(model), 'MJ/kg'),
     ]
-
-    # Net cost
-    # metrics.append(
-    #     Metric('Annual net cost', get_TEA_metrics(system)[0], f'{qs.currency}/cap/yr', 'TEA results'),
-    #     )
-    # # Net emissions
-    # funcs = get_LCA_metrics(system)
-    # cat = 'LCA results'
-    # metrics.extend([
-    #     Metric('GlobalWarming', funcs[0], 'kg CO2-eq/cap/yr', cat),
-    #     ])
     model.metrics = metrics
 
 
@@ -181,9 +164,9 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
                     u.price_ratio = i
 
 
-        # Operator labor wage TODO: Scale to scale_factor?
+        # Operator labor wage
         b = br.operator_daily_wage
-        D = shape.Triangle(lower=(14.55), midpoint=b, upper=(43.68))
+        D = shape.Triangle(lower=(16.48*3), midpoint=b, upper=(31.18*3))
         @param(name='Operator daily wages', element='TEA', kind='cost', units='USD/d',
               baseline=b, distribution=D)
         def set_operator_daily_wage(i):
@@ -199,17 +182,11 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
                 if isinstance(u, qs.sanunits.BiogenicRefineryHousing): break
                 u.const_daily_wage = i
         
-        # if br.INCLUDE_RESOURCE_RECOVERY:
-        #     # Commented out because not taking into account economic value of biochar
-        #     # D = shape.Uniform(lower=(0.014*0.8), upper=(0.014*1.2))
-        #     # @param(name='Biochar  price', element='TEA', kind='isolated', units='USD/kg biochar',
-        #     #         baseline=(0.014), distribution=D)
-        #     # def set_biochar_price(i):
-        #     #     price_dct['biochar'] = sys_stream.biochar.price = i * br.price_factor
+        # Biochar price is not sampled; market prices are applied after the TEA (Figure 4B)
 
-        # Electricity price TODO: update contextual parameters to U.S. values
+        # Electricity price
         b = price_dct['Electricity']
-        D = shape.Triangle(lower=0.08, midpoint=b, upper=0.14)
+        D = shape.Triangle(lower=(0.8*b), midpoint=b, upper=(1.2*b))
         @param(name='Electricity price', element='TEA', kind='isolated',
                units='$/kWh', baseline=b, distribution=D)
         def set_electricity_price(i):
@@ -226,8 +203,7 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
 
 
     ##### Specific units #####
-    # biosolids_unit = unit_dct['Biosolids']          #overriding simulation values when used
-    # batch_setting_unit_params(biosolids_data, model, biosolids_unit)
+    # Biosolids properties (A1) are set per facility in the run script, not sampled here
     
     # Control box (industrial control panel)
     control_unit = unit_dct['ControlBox']
@@ -274,13 +250,7 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
             if hasattr(unit, 'max_CH4_emission'):
                 setattr(unit, 'max_CH4_emission', i)
     ##### General TEA settings #####
-    # # Keeping discount rate constant
-    # b = br.discount_rate
-    # D = shape.Uniform(lower=0.03, upper=0.06)
-    # @param(name='Discount rate', element='TEA', kind='isolated', units='fraction',
-    #         baseline=b, distribution=D)
-    # def set_discount_rate(i):
-    #     br.discount_rate = i
+    # Discount rate is held constant (br.discount_rate)
 
     # Discount factor for the excreta-derived fertilizers
     b = br.price_factor
@@ -292,7 +262,6 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
 
 
     ##### General LCA settings #####
-    # TODO: there's probably a more elegant way of adding these CFs
     # CH4
     b = GWP_dct['CH4']
     D = shape.Uniform(lower=b*0.9, upper=b*1.1)
@@ -309,17 +278,10 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
     def set_N2O_CF(i):
         GWP_dct['N2O'] = ImpactItem.get_item('N2O_item').CFs['GlobalWarming'] = i
 
-    
-    # Recovered biochar
-    # b = 0.2 * 0.9 * (44 / 12)  # assume biochar 20% by mass is fixed C with 90% of that being stable (44/12) carbon to CO2
-    # D = shape.Triangle(lower=b*0.90, midpoint=b, upper=b*1.1)
-    # @param(name='biochar CF', element='LCA', kind='isolated',
-    #        units='kg CO2-eq/kg biochar', baseline=b, distribution=D)
-    # def set_biochar_CF(i):
-    #     GWP_dct['biochar'] = ImpactItem.get_item('biochar_item').CFs['GlobalWarming'] = -i
+
+    # Biochar carbon sequestration is calculated in the carbonizer unit (Fc, Fperm), not as a CF
 
     # Other CFs
-    #item_path = os.path.join(br_data_path, 'impact_items.xlsx')
     item_path = os.path.join(data_path, 'impact_items.xlsx')
 
     for indicator in ('GlobalWarming', 'H_Ecosystems', 'H_Health', 'H_Resources'):
