@@ -33,19 +33,42 @@ def test_htl():
         include_check=False,
         )
 
-    # Two sets of baselines: the released stack (biosteam 2.54.0, thermosteam
-    # 0.54.2, hensmith 0.1.2) and BioSTEAM master (biosteam/thermosteam/hensmith
-    # master.
-    import thermosteam as tmo
-    upstream = not hasattr(tmo, 'Network')
-    baselines = {
-        'baseline': ([2.593938, -33.117093, 21.147712, 76.515933] if upstream else
-                     [2.683049, -27.623159, 24.137262, 102.096472]),
-        'no_P': ([3.156198, 1.547675, 8.955719, -27.806706] if upstream else
-                 [3.235468, 6.434865, 10.982505, -10.464207]),
-        'PSA': ([1.956248, -72.432254, 42.311472, 257.606858] if upstream else
-                [2.044986, -66.961316, 45.230593, 282.584762]),
+    # Baselines depend on two independent things:
+    # - biosteam/thermosteam: released (2.54.0/0.54.2) or master (>=2.55.0/0.55.0);
+    # - hensmith: the PyPI release (0.1.2) or git master, which has the same
+    #   version string but a rewritten network synthesis (it adds ``hensmith._planner``).
+    # Don't probe ``thermosteam.Network``: biosteam >=2.55 adds it as a compatibility
+    # alias for old hensmith, so it no longer tells the stacks apart.
+    import importlib.util
+    import biosteam as bst
+    from packaging.version import Version
+    bst_master = Version(bst.__version__) >= Version('2.55')
+    hensmith_master = importlib.util.find_spec('hensmith._planner') is not None
+    all_baselines = {
+        # released biosteam/thermosteam, PyPI hensmith
+        (False, False): {
+            'baseline': [2.683049, -27.623159, 24.137262, 102.096472],
+            'no_P': [3.235468, 6.434865, 10.982505, -10.464207],
+            'PSA': [2.044986, -66.961316, 45.230593, 282.584762],
+            },
+        # master biosteam/thermosteam, PyPI hensmith
+        (True, False): {
+            'baseline': [2.562068, -35.081915, 15.158588, 25.269086],
+            'no_P': [3.121138, -0.613885, 2.497389, -83.068385],
+            'PSA': [1.924005, -74.420137, 36.251841, 205.756707],
+            },
+        # master biosteam/thermosteam, git master hensmith
+        (True, True): {
+            'baseline': [2.593938, -33.117093, 21.147712, 76.515933],
+            'no_P': [3.156198, 1.547675, 8.955719, -27.806706],
+            'PSA': [1.956248, -72.432254, 42.311472, 257.606858],
+            },
         }
+    stack = (bst_master, hensmith_master)
+    assert stack in all_baselines, (
+        f'No htl baselines for this stack (biosteam {bst.__version__}, '
+        f'hensmith master: {hensmith_master}).')
+    baselines = all_baselines[stack]
     for ID, expected in baselines.items():
         m = htl.create_model(ID, **kwargs)
         assert_allclose(m.metrics_at_baseline().values, expected, rtol=rtol)
