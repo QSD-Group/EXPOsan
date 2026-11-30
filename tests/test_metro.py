@@ -20,8 +20,8 @@ def test_metro():
 
     # Baselines are for 5 d of simulation (explicit RK23) from the `ss` initial conditions,
     # i.e., the system has not reached steady state (phosphorus is still changing, the
-    # 15 d simulation takes about 6 min). They are the same (within 1e-8) for BioSTEAM 2.54.0
-    # and later versions.
+    # 15 d simulation takes about 6 min). They are the same (within 1e-8) for all supported
+    # BioSTEAM versions.
     rtol, atol = 0.01, 1e-4
     comps = ('S_O2', 'S_F', 'S_A', 'S_NH4', 'S_NO3', 'S_PO4', 'S_ALK', 'X_I', 'X_S', 'X_H', 'X_PAO', 'X_PP', 'X_PHA', 'X_AUT')
     tank_concs = { # mg/L
