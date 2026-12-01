@@ -1,0 +1,41 @@
+name: New system or system-level suggestion
+description: Suggest a new system, or a change/documentation fix for an existing one
+labels: []
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - New system
+        - Improvement to an existing system
+        - Documentation (docstring, README, or example)
+        - Other
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the suggestion
+      description: |
+        What would you like, or what is wrong or missing (please include the system/module or file)?
+        Requests for a new unit operation, process model, or other reusable component belong in
+        [QSDsan](https://github.com/QSD-Group/QSDsan/issues/new/choose) instead.
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What are you trying to do? Skip if obvious.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: References, data sources, related issues, etc.
+  - type: dropdown
+    id: filed-by
+    attributes:
+      label: Filed by
+      options:
+        - A person
+        - A person with agent assistance
+        - An agent

@@ -1,0 +1,55 @@
+name: Bug, error, or warning
+description: Something is wrong, or an error/warning needs explaining
+labels: []
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Describe the problem
+      description: What happened, and what did you expect instead? If you only have a rough description, that is fine.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System or module
+      description: Which system/module is affected (e.g., `bwaise`, `saf`)? Skip if not specific to one.
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Code to reproduce
+      description: A minimal snippet or steps help most. Skip if not applicable.
+      render: python
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Traceback or warning text
+      description: Paste the full message if there is one.
+      render: shell
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: |
+        Versions of EXPOsan, QSDsan, BioSTEAM, Thermosteam, Python, and your OS.
+        For pip-installed packages, `pip show <package>` gives the version.
+        For cloned packages, point to the branch/fork you are using.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Root cause or related upstream issue (e.g., in QSDsan or BioSTEAM), if known. Say how sure you are.
+  - type: dropdown
+    id: filed-by
+    attributes:
+      label: Filed by
+      options:
+        - A person
+        - A person with agent assistance
+        - An agent
+  - type: checkboxes
+    id: verified
+    attributes:
+      label: Checks
+      options:
+        - label: I reproduced this on the latest release or main branch
