@@ -33,18 +33,15 @@ def test_htl():
         include_check=False,
         )
 
-    # Baselines are for the released biosteam/thermosteam (>=2.55.4/0.55.4) and the
-    # PyPI hensmith (0.1.2).
+    # Baselines are for the released biosteam/thermosteam/hensmith
+    # (2.55.6/0.55.7/0.2.0).
     # thermosteam >=0.55.1 accepts ``lle`` in ``Stream.dew_point_at_P``, so biosteam's
     # ``get_feed_quality`` no longer silently skips the dew/bubble point solve; this
     # changes the binary distillation designs.
-    import importlib.util
-    assert importlib.util.find_spec('hensmith._planner') is None, (
-        'No htl baselines for hensmith git master.')
     baselines = {
-        'baseline': [2.577661, -34.120557, 14.795328, 22.160796],
-        'no_P': [3.136477, 0.331815, 2.086630, -86.583112],
-        'PSA': [1.939574, -73.460242, 35.884105, 202.610121],
+        'baseline': [2.610125, -32.119073, 20.896454, 74.366005],
+        'no_P': [3.172307, 2.540857, 8.689721, -30.082759],
+        'PSA': [1.972427, -71.434756, 42.058616, 255.443262],
         }
     for ID, expected in baselines.items():
         m = htl.create_model(ID, **kwargs)

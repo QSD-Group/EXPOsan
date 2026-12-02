@@ -166,6 +166,11 @@ therefore converge to different (or no) solutions across environments, so ``load
 defaults to constructing the system without simulating it (pass ``simulate=True`` to
 run it).
 
+``CrudeHeavyDis`` uses a total condenser (``partial_condenser=False``), so the FUG
+solve takes a bubble point of the distillate instead of a dew point. The dew-point
+solve for the heavy distillate mixture (phenol, indole, naphthalene, etc.) can fail
+or return an inconsistent result, depending on the thermosteam version and platform.
+
 ``CrudeHeavyDis`` carries a deterministic specification that walks a fixed ladder of
 light-key recoveries (the tuned value first) and accepts the first converged solution
 whose split is near the design intent and whose costs are physical, leaving the unit

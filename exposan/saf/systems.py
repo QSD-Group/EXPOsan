@@ -197,7 +197,7 @@ def create_system(
         P=50*_psi_to_Pa,
         Lr=0.91, # 0.8
         Hr=0.91, # 0.85
-        k=2, is_divided=True)
+        k=2, is_divided=True, partial_condenser=False)
 
     ratio0 = CrudeSplitter.cutoff_fracs[1]/sum(CrudeSplitter.cutoff_fracs[1:])
 
