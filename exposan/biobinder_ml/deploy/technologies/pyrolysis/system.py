@@ -1,0 +1,304 @@
+# -*- coding: utf-8 -*-
+'''
+EXPOsan: Exposition of sanitation and resource recovery systems
+
+This module is developed by:
+    Ali Ahmad <aliahmad1331@gmail.com>
+
+This module is under the University of Illinois/NCSA Open Source License.
+Please refer to https://github.com/QSD-Group/EXPOsan/blob/main/LICENSE.txt
+for license details.
+'''
+"""Build paired pyrolysis systems on the common wet-feed and financial basis."""
+from dataclasses import dataclass, replace, asdict
+from uuid import uuid4
+import warnings
+import numpy as np
+import biosteam as bst
+import qsdsan as qs
+from .._common import Feedstock, Economics, positive
+from .._thermal_system import ThermalResult, _market, _native_cost_metadata
+from .._thermal_basis import default_product_markets
+from .process_settings import (PyrolysisConfig, CEPCI_2020, operating_prices,
+                               labor_basis, existing_feed_price, bio_oil_market)
+from .chemicals import create_chemicals
+from .equipment import cost_audit, EXCLUDED_ITEMS
+from .units import (FeedDryer, Conversion, Quench, OilFilter, OilStorage, Upgrading,
+    HeavySplit, Hydrocracking, ProductFinishing, HydrogenPlant, HydrogenDistribution,
+    HeatRecovery, BalanceOfPlant, ProductStorage, WaterDistribution, InventoryMaterials,
+    ProcessWaterCenter, SteamDrivers, elements, net_h)
+
+
+class PyrolysisSystem(bst.System):
+    """Keep native reruns on the 2020 cost basis without changing global settings."""
+    def simulate(self,*args,**kwargs):
+        old_ce=bst.CE
+        old_price=bst.stream_utility_prices.get('Process water')
+        try:
+            bst.CE=CEPCI_2020
+            bst.stream_utility_prices['Process water']=operating_prices()['process_water']['price_2020']
+            return super().simulate(*args,**kwargs)
+        finally:
+            bst.CE=old_ce
+            if old_price is None:bst.stream_utility_prices.pop('Process water',None)
+            else:bst.stream_utility_prices['Process water']=old_price
+
+
+@dataclass
+class PyrolysisResult(ThermalResult):
+    """Native system plus reproducible, validated TEA/LCA inventory snapshots."""
+
+    def tea(self, *, native_system=None, return_tea=False):
+        from .tea import analyze
+        return analyze(self, native_system=native_system, return_tea=return_tea)
+
+    def to_qsdsan(self, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
+        from .lca import create_lca
+        self._check_snapshot()
+        return self.native_system, create_lca(self, factors, ID=ID,
+            avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t), self.native_streams
+
+
+def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None,
+                  characterization=None, markets=None, ID=None):
+    """Return a PyrolysisResult; capacity is wet metric tonnes/operating day.
+
+    ``economics`` retains the common financing, utility tariffs and feed price.
+    Report labor/material/disposal bases replace only plant operating inputs.
+    """
+    positive('capacity_tpd', capacity_tpd)
+    c = config or PyrolysisConfig()
+    f = Feedstock.from_name(feedstock, characterization=characterization) if isinstance(feedstock,str) else feedstock
+    if not isinstance(f, Feedstock): raise TypeError('feedstock must be a named feed or Feedstock')
+    e = economics or Economics.from_htl(feedstock_price_usd_t=existing_feed_price(f.name))
+    if abs(e.target_cepci-CEPCI_2020) > 1e-8:
+        raise ValueError('Equipment and operating costs must share the fixed 2020 USD basis (CEPCI 596.2)')
+    if e.engineering_fraction or e.contingency_fraction or e.site_development_usd_acre:
+        raise ValueError('Additional generic capital adders would duplicate the common HTL capital factors')
+    prices = operating_prices()
+    thermo,composition,pyro,hydro = create_chemicals(f,c)
+    dry = capacity_tpd*1000/24*(1-composition['Water'])
+    labor = labor_basis(dry)
+    e = replace(e, labor_usd_year=labor['annual_salary_usd'],
+        water_usd_t=prices['process_water']['price_2020']*1000,
+        residue_disposal_usd_t=prices['ash_disposal']['price_2020']*1000,
+        liquid_disposal_usd_t=0.)
+    tag = ID or 'pyrolysis_'+c.scenario+'_'+uuid4().hex[:8]
+    streams, path, facilities, named = {}, [], [], {}
+    def stream(name,**kwargs):
+        cls=bst.Stream if kwargs.pop('native',False) else qs.SanStream
+        s = cls(tag+'_'+name, thermo=thermo, **kwargs)
+        streams[name] = s
+        return s
+    def unit(cls,name,ins=(),outs=(),facility=False,**kwargs):
+        u = cls(tag+'_'+name,ins=ins,outs=outs,thermo=thermo,**kwargs)
+        (facilities if facility else path).append(u); named[name] = u
+        return u
+    agent = bst.UtilityAgent(tag+'_process_heat', thermo=thermo, N2=1., phase='g',
+        T=1400., T_limit=350., heat_transfer_efficiency=1.,
+        heat_transfer_price=e.heat_buy_usd_mj/1000)
+    feed = stream('feedstock', units='kg/hr',
+                  **{k:v*capacity_tpd*1000/24 for k,v in composition.items()})
+    feed.price = e.feedstock_price_usd_t/1000
+    dried,vapor = stream('dried_feed'),stream('dryer_vapor',phase='g')
+    dryer = unit(FeedDryer,'dryer',feed,(dried,vapor),config=c,heating_agent=agent)
+    condensable,char,gas = stream('pyrolysis_vapors',native=True,phase='g'),stream('char',phase='s'),stream('pyrolysis_gas',phase='g')
+    reactor = unit(Conversion,'conversion',dried,(condensable,char,gas),
+                   config=c,yields=pyro,composition=composition,heating_agent=agent)
+    crude,tail = stream('quenched_oil'),stream('quench_tail',phase='g')
+    unit(Quench,'quench',(condensable,gas),(crude,tail),config=c,reactor=reactor,heating_agent=agent)
+    filtered,retentate = stream('filtered_oil'),stream('filter_retentate')
+    unit(OilFilter,'filter',crude,(filtered,retentate),config=c,reactor=reactor)
+    oil = stream('bio_oil')
+    unit(OilStorage,'oil_storage',filtered,oil,config=c)
+    water_inputs, solids_inputs, process_reactors, demands = [], [], [], []
+    recovered_water = stream('reformer_condensate')
+    if c.scenario == 'hydrotreated':
+        ht_h2,hck_h2 = stream('hydrotreater_hydrogen',phase='g'),stream('hydrocracker_hydrogen',phase='g')
+        sulfide = stream('sulfiding_agent')
+        upgraded,ww,htgas = stream('hydrotreated_oil'),stream('hydrotreater_water'),stream('hydrotreater_gas',phase='g')
+        upgrading = unit(Upgrading,'upgrading',(oil,ht_h2,sulfide),(upgraded,ww,htgas),
+                          config=c,yields=hydro,heating_agent=agent)
+        process_reactors.append(upgrading); demands.extend((ht_h2,hck_h2)); water_inputs.append(ww)
+        light,heavy = stream('light_hydrotreated_oil'),stream('heavy_hydrotreated_oil')
+        heavy_split=unit(HeavySplit,'heavy_split',upgraded,(light,heavy),heating_agent=agent,enabled=c.include_hydrocracking,cutoff_c=c.diesel_end_temperature_c)
+        cracked,crackwater,crackgas = stream('hydrocracked_oil'),stream('hydrocracker_water'),stream('hydrocracker_gas',phase='g')
+        if c.include_hydrocracking:
+            hck = unit(Hydrocracking,'hydrocracking',(heavy,hck_h2),(cracked,crackwater,crackgas),config=c,heating_agent=agent)
+            hck.high_temperature_service = True; process_reactors.append(hck)
+            water_inputs.append(crackwater)
+        else:
+            # No heavy fraction or H2 demand is generated when bypassed.
+            pass
+        gasoline,diesel = stream('gasoline'),stream('diesel')
+        unit(ProductFinishing,'finishing',(light,cracked),(gasoline,diesel),heating_agent=agent,heavy_split=heavy_split,cutoff_c=c.gasoline_cut_temperature_c)
+        upgrading_gas = stream('upgrading_offgas',phase='g')
+        unit(bst.Mixer,'upgrading_gas_mixer',(htgas,crackgas),upgrading_gas)
+        to_reforming,to_burner = stream('offgas_to_reformer',phase='g'),stream('offgas_to_burner',phase='g')
+        unit(bst.Splitter,'offgas_split',upgrading_gas,(to_reforming,to_burner),split=c.upgrading_gas_reformed_fraction)
+        gasmix = stream('reformer_offgas',phase='g')
+        unit(bst.Mixer,'offgas_mixer',(tail,to_reforming),gasmix)
+        ng,steam,h2,psatail = stream('natural_gas',phase='g'),stream('reformer_water'),stream('hydrogen_supply',phase='g'),stream('PSA_tail',phase='g')
+        hplant = unit(HydrogenPlant,'hydrogen_plant',(gasmix,ng,steam),(h2,psatail,recovered_water),
+            facility=True,config=c,demands=demands,heating_agent=agent)
+        hplant.high_temperature_service = True; process_reactors.append(hplant)
+        unit(HydrogenDistribution,'hydrogen_distribution',h2,(ht_h2,hck_h2),facility=True)
+        driver_water,driver_vent = stream('steam_driver_makeup'),stream('steam_driver_vent',phase='g')
+        drivers = unit(SteamDrivers,'steam_drivers',driver_water,driver_vent,facility=True,
+                       hydrogen_plant=hplant,heating_agent=agent)
+        unit(ProductStorage,'product_storage',facility=True,config=c,gasoline=gasoline,diesel=diesel,sulfur=sulfide)
+        fuelgas = stream('combined_burner_gas',phase='g')
+        fg = unit(bst.Mixer,'fuelgas_mixer',(psatail,to_burner),fuelgas,facility=True)
+        fg.network_priority = 1
+        products = ('gasoline','diesel')
+        water_demands = [steam,driver_water]
+    else:
+        fuelgas = tail
+        products = ('bio_oil',)
+        water_demands = []
+    air,stack,ash = stream('combustion_air',phase='g'),stream('stack_gas',phase='g'),stream('combustor_ash',phase='s')
+    thermal_units = list(path)+([hplant,drivers] if c.scenario == 'hydrotreated' else [])
+    recovery = unit(HeatRecovery,'heat_recovery',(char,retentate,fuelgas,air),(stack,ash),
+        facility=True,config=c,process_units=thermal_units,reactor=reactor,heating_agent=agent)
+    solids_inputs.append(ash)
+    cw,evap,blowdown = stream('cooling_makeup'),stream('cooling_evaporation',phase='g'),stream('cooling_blowdown')
+    bop = unit(BalanceOfPlant,'balance_of_plant',cw,(evap,blowdown),facility=True,
+        config=c,process_units=thermal_units+[recovery],reactor=reactor,heating_agent=agent)
+    water_demands.append(cw); water_inputs.append(blowdown)
+    materials,spent = stream('consumables'),stream('spent_materials',phase='s')
+    im = unit(InventoryMaterials,'materials',materials,spent,facility=True,
+        config=c,operating_hours=e.operating_days*24,reactors=process_reactors,bop=bop,
+        boiler_water_streams=[streams[name] for name in ('reformer_water','steam_driver_makeup') if name in streams])
+    im.network_priority = 4
+    solids_inputs.append(spent)
+    make_ro,make_pw,recycle_pw = stream('makeup_RO_water'),stream('makeup_process_water'),stream('recycled_process_water')
+    supply,ro,excess = stream('process_water_supply'),stream('RO_water'),stream('excess_water')
+    pwc = unit(ProcessWaterCenter,'PWC',(recovered_water,make_ro,recycle_pw,make_pw),(ro,supply,excess),
+        facility=True,makeup_water_streams=[],process_water_streams=water_demands,
+        process_water_price=prices['process_water']['price_2020'])
+    pwc.network_priority = 5
+    # RO water in excess is eligible process water; distribute all demand
+    # streams through the native PWC instead of treating each as a fresh feed.
+    if c.scenario == 'bio_oil': water_demands.append(stream('unused_reformer_water'))
+    unit(WaterDistribution,'water_distribution',supply,water_demands,facility=True)
+    wastewater,solids = stream('wastewater'),stream('solids_disposal',phase='s')
+    water_inputs.append(excess)
+    # https://github.com/QSD-Group/EXPOsan/blob/main/exposan/biobinder/systems.py
+    # WWdisposalMixer and SolidsDisposalMixer define the offsite waste boundary.
+    wwunit = unit(qs.sanunits.Mixer,'WWdisposalMixer',water_inputs,wastewater,facility=True,init_with='SanStream')
+    solidsunit = unit(qs.sanunits.Mixer,'SolidsDisposalMixer',solids_inputs,solids,facility=True,init_with='SanStream')
+    ordered = sorted(facilities[:-2],key=lambda u:u.network_priority)+[wwunit,solidsunit]
+    system = PyrolysisSystem(tag,path=path,facilities=ordered)
+    system.operating_hours = e.operating_days*24
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        system.simulate()
+    if c.scenario=='hydrotreated':
+        streams.update(upgrading.stage_streams)
+    equipment = []
+    for u in system.cost_units:
+        if hasattr(u,'appendix_items'): equipment.extend(cost_audit(u))
+        else:
+            for name,value in u.installed_costs.items():
+                equipment.append(dict(name=u.ID+': '+name,owner=u.ID,installed_usd=float(value),
+                    purchase_usd=float(u.purchase_costs[name]),target_year=2020,
+                    source_cost_audit=_native_cost_metadata(u,name),
+                    source='https://biosteam.readthedocs.io/en/latest/API/units/index.html'))
+    hours = system.operating_hours
+    fuel_price_audit={};bio_oil_price_audit={}
+    if isinstance(markets,str):
+        if markets!='saf' or c.scenario!='hydrotreated':
+            raise ValueError("The 'saf' market option applies only to hydrotreated gasoline/diesel")
+        from .process_settings import saf_fuel_markets
+        markets,fuel_price_audit=saf_fuel_markets(streams,f.marketable_fraction)
+    if markets is None:
+        if c.scenario == 'bio_oil':
+            market,bio_oil_price_audit=bio_oil_market(f.marketable_fraction)
+            markets={'bio_oil':market}
+        else:
+            markets=default_product_markets(products,2020,f.marketable_fraction)
+    if set(markets)-set(products): raise ValueError('Unknown product markets for this scenario')
+    market_results = {name:_market(streams[name],markets.get(name),hours,None,2020) for name in products}
+    for name,record in market_results.items():
+        record['quality']['molecular_speciation']='Appendix F molecular components; no bulk product surrogate'
+        mass = streams[name].F_mass*hours
+        streams[name].price = record['revenue_usd_year']/mass if mass else 0.
+    power = sum(float(u.power_utility.rate) for u in system.units)
+    heat = sum(float(hu.duty) for u in system.units for hu in u.heat_utilities
+               if hu.agent and hu.agent.isheating_agent)/1000
+    cooling = -sum(float(hu.duty) for u in system.units for hu in u.heat_utilities
+                   if hu.agent and hu.agent.iscooling_agent)/1000
+    inventory = dict(feedstock_kg=feed.F_mass*hours,electricity_import_kwh=max(power,0.)*hours,
+        heat_import_mj=max(heat,0.)*hours,cooling_mj=max(cooling,0.)*hours,
+        water_kg=(make_ro.F_mass+make_pw.F_mass)*hours,
+        natural_gas_kg=streams['natural_gas'].F_mass*hours if 'natural_gas' in streams else 0.,
+        residue_kg=solids.F_mass*hours,liquid_kg=wastewater.F_mass*hours,
+        biogenic_co2_kg=stack.imass['CO2']*hours,
+        methane_emission_kg=stack.imass['CH4']*hours,
+        sulfur_dioxide_kg=stack.imass['SO2']*hours)
+    inventory['electricity_export_kwh'] = min(power,0.)*hours
+    component_prices = dict(StabilizerCatalyst='stabilizer_catalyst',HydrotreaterCatalyst='hydrotreater_catalyst',
+        HydrocrackerCatalyst='hydrocracker_catalyst',CoolingChemicals='cooling_chemicals',BoilerChemicals='boiler_chemicals')
+    extras = {key:float(materials.imass[chem])*hours*prices[key]['price_2020'] for chem,key in component_prices.items()}
+    for chem,key in component_prices.items(): inventory[key+'_kg'] = float(materials.imass[chem])*hours
+    extras['natural_gas'] = inventory['natural_gas_kg']*prices['natural_gas']['price_2020']
+    inventory['sulfiding_agent_kg'] = streams['sulfiding_agent'].F_mass*hours if 'sulfiding_agent' in streams else 0.
+    extras['sulfiding_agent'] = inventory['sulfiding_agent_kg']*prices['sulfiding_agent']['price_2020']
+    hydrogen = streams['hydrogen_supply'].F_mass if 'hydrogen_supply' in streams else 0.
+    extras['hydrogen_plant_catalysts'] = hydrogen*hours*prices['hydrogen_catalysts']['price_2020']
+    # Table 14 specifies the H2-plant catalyst expense per H2 throughput, not a
+    # physical mass. LCA requires a separate factor per kg hydrogen supplied.
+    inventory['hydrogen_catalyst_basis_kg_H2'] = hydrogen*hours
+    fossil_carbon = 0.
+    for name in ('natural_gas','sulfiding_agent'):
+        if name in streams: fossil_carbon += float(elements(streams[name])[0])*hours
+    fossil_co2 = fossil_carbon*thermo.chemicals.CO2.MW
+    inventory['biogenic_co2_kg'] = max(inventory['biogenic_co2_kg']-fossil_co2,0.)
+    inventory['fossil_co2_kg'] = fossil_co2
+    extras['wastewater_volume'] = wastewater.F_vol*hours*prices['wastewater_disposal']['price_2020']
+    flows = {k:{ch.ID:float(s.imass[ch.ID]) for ch in thermo.chemicals if s.imass[ch.ID]} for k,s in streams.items()}
+    notes = [
+        'PNNL wood design-point calibration is extrapolated to biochemical waste feeds; waste-specific measured yields/properties remain necessary.',
+        'Upgrading is an element-constrained F-6 molecular yield model: Appendix C overall yields and hydrogen uptake are inconsistent, and reported targets are not silently renormalized.',
+        'Molecular shortcut-column cuts and HHV price proxies do not establish fuel certification or buyer acceptance.',
+        'Catalyst packed density, dosing rates, storage time, staffing scaling and air-cooling fraction are explicit engineering scenarios.',
+        'Dryer cost uses the native DrumDryer correlation; milling/contaminant removal are outside the PNNL conversion-plant equipment boundary.',
+        'Wastewater and ash use the biobinder offsite-disposal boundary; aerobic WWT capital is excluded.',
+        'Table 14 H2-plant catalyst expense is retained literally at 3.6 USD/1000 scf H2 (2007); verify this unusually material expense before financial interpretation.',
+        'Hydrogen PSA recoveries follow the report basis; gas partition, steam-driver efficiency and transfer to waste feeds require independent validation.',
+        'F-3 omits oligomer Cp/transport data; analogue estimates and ideal liquid activity coefficients require sensitivity review.',
+        'F-3 cellobiose Psat and printed normal Tb are inconsistent; the printed correlation is retained and audited.',
+        'Native column key recoveries/reflux and equal mild-reaction branch extents are explicit assumptions, not measured report parameters.',
+        'Feed sulfur is uncharacterized unless a measured CHONS ultimate analysis is specified.',
+    ]
+    design = dict(scenario=c.scenario,cost_year=2020,conversion_basis='PNNL Table 5/Appendix C constrained yield calibration at 500 C',
+        conversion_source=c.calibration_source or prices['process_water']['source'],incoming_wet_kg_h=feed.F_mass,incoming_dry_kg_h=dry,
+        effective_wet_composition=dict(composition),pyrolysis_calibration=pyro,hydrotreating_calibration=hydro,
+        reactor=dict(reactor.design_results),
+        native_equipment={name:dict(u.design_results) for name,u in named.items() if hasattr(u,'native_units')},
+        molecular_property_audit=pyro['chemical_property_audit'],table_resolutions=pyro['table_resolutions'],
+        product_quality={k:v['quality'] for k,v in market_results.items()},
+        product_markets=market_results,fuel_price_audit=fuel_price_audit,
+        bio_oil_price_audit=bio_oil_price_audit,
+        marketable_product_kg_year=sum(v['marketed_kg_year'] for v in market_results.values()),
+        exported_energy_mj_year=sum(v['quality']['hhv_mj_h']*hours for v in market_results.values()),
+        labor_basis=labor,operating_price_audit=prices,excluded_equipment=EXCLUDED_ITEMS,
+        heat_recovered_mj_h=recovery.recovered/1000,cooling_price_usd_mj=0.,
+        steam_driver_power_kw=drivers.generated_kw if c.scenario == 'hydrotreated' else 0.,
+        cooling_cost_basis='Onsite tower: water, chemicals and power explicitly inventoried; no duplicate cooling-service charge.',
+        native_warnings=list(dict.fromkeys(str(w.message) for w in caught)),comparison_ready=False)
+    result = PyrolysisResult('fast_pyrolysis_'+c.scenario,f,e,capacity_tpd,equipment,flows,inventory,design,c.land_acres,
+        revenues={**{k:v['revenue_usd_year'] for k,v in market_results.items()},
+                  'electricity':-inventory['electricity_export_kwh']*e.electricity_sell_usd_kwh},
+        extra_costs=extras,notes=notes,
+        native_system=system,native_streams=streams,config=c)
+    from .validation import review_system
+    design['validation'] = review_system(result)
+    return result
+
+
+def create_scenarios(capacity_tpd, **kwargs):
+    """Build raw-oil and hydrotreated cases from identical input assumptions."""
+    base = kwargs.pop('config',None) or PyrolysisConfig()
+    return {scenario:create_system(capacity_tpd,config=replace(base,scenario=scenario),**kwargs)
+            for scenario in ('bio_oil','hydrotreated')}
