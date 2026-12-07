@@ -68,7 +68,25 @@ def gwp_per_ton_biosolids(model):
 ) / LCA.lifetime #kgCO2eq/yr
     annual_C_seq = model.system.flowsheet.unit.A4.biochar_sequesterable_carbon * 1000 * 44/12 #kgCO2eq seq C/yr
 
-    return (annual_LCA - annual_C_seq) / (model.system.flowsheet.unit.A1.biosolids_generated) # kg CO2-eq/ton-biochar
+    return (annual_LCA - annual_C_seq) / (model.system.flowsheet.unit.A1.biosolids_generated) # kg CO2-eq/dry ton biosolids
+
+# Net carbon footprint including the drying energy deficit (R1 comment 7)
+#   1. Net drying demand = drying demand - heat_recovery_eff * pyrolysis vapor energy
+#   2. Deficit met with natural gas: fuel = deficit / dryer_fuel_eff, GHG = fuel * NG_GWP
+#   3. Net = LCA (construction, transport, fugitive, electricity) + drying GHG - sequestration
+def drying_GHG(model, dewatered=False):
+    u = model.system.flowsheet.unit
+    Q_drying = (u.A8.Q_drying_dewatered if dewatered else u.A8.Q_drying) / 1000  # MJ/hr
+    deficit = max(0., Q_drying - u.A8.heat_recovery_eff * u.A4.Q_available)      # MJ/hr
+    NG_MJ = deficit / u.A8.dryer_fuel_eff * 24 * 365                              # MJ natural gas/yr
+    return NG_MJ * u.A8.NG_GWP                                                    # kg CO2-eq/yr
+
+def drying_GHG_per_kg(model, dewatered=False):
+    return drying_GHG(model, dewatered) / (model.system.flowsheet.unit.A1.biosolids_generated * 1000)  # kg CO2-eq/kg dry solids
+
+def net_GWP_per_kg(model, dewatered=False):
+    gwp_LCA = gwp_per_ton_biosolids(model) / 1000  # kg CO2-eq/kg dry solids, already net of sequestration
+    return gwp_LCA + drying_GHG_per_kg(model, dewatered)
 
 def biochar_generated(model):
     system = model.system
@@ -84,7 +102,7 @@ def sequesterable_carbon(model):
 
 def drying_requirement(model):
     system = model.system
-    return system.flowsheet.unit.A8.Q_drying_norm/1000  # GJ/ton-biosolids
+    return system.flowsheet.unit.A8.Q_drying_norm/1000  # GJ/dry ton biosolids
 def drying_cost(model):
     system = model.system
     biochar = model.system.flowsheet.stream.biochar

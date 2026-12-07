@@ -21,3 +21,7 @@ Cp_H2O		kJ/(kg K)	4.18			constant	Aaron to add
 Cp_dried_sludge		kJ/(kg K)	1.15			constant	Aaron to add
 deltaH_vap_H2O		kJ/kg H2O	2260			constant	Aaron to add
 biosolids_generated		dry-tonnes/yr	500			constant	
+dewatered_MC_max		kg H2O / kg biosolids	0.75			constant	Minimum 25% solids before drying for the dewatering scenario (EPA 2018 heat drying fact sheet)
+heat_recovery_eff		frac	0.65	0.5	0.8	uniform	Fraction of pyrolysis vapor energy (biosolids HHV - biochar HHV) recovered for drying; assumed
+dryer_fuel_eff		frac	0.7	0.55	0.85	uniform	Natural gas to drying heat; direct rotary 56-74%, indirect/boiler 75-85% (EPA 2018 heat drying fact sheet)
+NG_GWP		kg CO2-eq/MJ	0.05035			constant	EPA GHG Emission Factors Hub, natural gas combustion (53.06 kg CO2, 1.0 g CH4, 0.10 g N2O per mmBtu HHV)

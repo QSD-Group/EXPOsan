@@ -127,9 +127,10 @@ def create_systemA(flowsheet=None):
     A10.add_specification(lambda: add_fugitive_items(A10, 'N2O_item'))
     A10.line = 'fugitive N2O mixer'
     
-    ##### Conveyance of Biochar ##### TODO: update interval period
+    ##### Conveyance of Biochar #####
+    # 100 km haul (sampled 50-150 km in models.py); emissions only, fee = 0 so no TEA cost
     A11 = su.Trucking('A11', ins=A4-0, outs=('transported', 'conveyance_loss'),
-                      load_type='mass', distance=5, distance_unit='km',
+                      load_type='mass', distance=100, distance_unit='km',
                       interval=5, interval_unit='yr',
                       loss_ratio=0.02)
 
@@ -138,7 +139,7 @@ def create_systemA(flowsheet=None):
     teaA = TEA(system=sysA, discount_rate=discount_rate,
                start_year=2020, lifetime=20, uptime_ratio=1,
                lang_factor=None, annual_maintenance=0,
-               annual_labor=(operator_daily_wage*3*365))
+               annual_labor=(operator_daily_wage*365))  # operator_daily_wage = hourly wage x 3 operator-hr/d
 
     # 12 is assuming the device is running 12 hr per day (50% of the time)
     # this isn't adjusted through `uptime_ratio` because other OPEX calculation

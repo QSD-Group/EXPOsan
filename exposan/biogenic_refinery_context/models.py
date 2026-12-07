@@ -60,7 +60,9 @@ from . import (
     char_yield,
     ash_content_feedstock,
     moisture_content_feedstock,
-    biosolids_HHV
+    biosolids_HHV,
+    drying_GHG_per_kg,
+    net_GWP_per_kg,
 )
 
 __all__ = ('create_model', 'run_uncertainty',)
@@ -83,7 +85,7 @@ def add_metrics(model):
         Metric('GWP per ton biosolids', lambda: gwp_per_ton_biosolids(model), 'kg CO2-eq/ton biosolids'),
         Metric('Biochar generated', lambda: biochar_generated(model), 'ton biochar/yr'),
         Metric('Sequesterable carbon', lambda: sequesterable_carbon(model), 'ton C/yr'),
-        Metric('Drying requirement', lambda: drying_requirement(model), 'MJ/ton biosolids'),
+        Metric('Drying requirement', lambda: drying_requirement(model), 'GJ/ton biosolids'),
         Metric('Drying cost normalized', lambda: drying_cost(model), 'USD/ton biochar'),
         Metric('Cost per ton CO2-eq sequestered', lambda: cost_per_ton_CO2eq_sequestered(model), 'USD/ton CO2-eq'),
         Metric('Energy Conversion Efficiency', lambda: energy_conversion_efficiency(model), '-'),
@@ -91,6 +93,10 @@ def add_metrics(model):
         Metric('Ash Content Feedstock (db %)', lambda: ash_content_feedstock(model), '%'),
         Metric('Moisture Content Feedstock', lambda: moisture_content_feedstock(model), '%'),
         Metric('Biosolids HHV', lambda: biosolids_HHV(model), 'MJ/kg'),
+        Metric('Drying GHG (as reported)', lambda: drying_GHG_per_kg(model), 'kg CO2-eq/kg dry solids'),
+        Metric('Drying GHG (dewatered)', lambda: drying_GHG_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
+        Metric('Net GWP (as reported)', lambda: net_GWP_per_kg(model), 'kg CO2-eq/kg dry solids'),
+        Metric('Net GWP (dewatered)', lambda: net_GWP_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
     ]
     model.metrics = metrics
 
@@ -170,7 +176,8 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
         @param(name='Operator daily wages', element='TEA', kind='cost', units='USD/d',
               baseline=b, distribution=D)
         def set_operator_daily_wage(i):
-            sys._TEA.annual_labor = i*3*365
+            # daily wage already = hourly wage x 3 operator-hr/d (see operator_daily_wage)
+            sys._TEA.annual_labor = i*365
 
         # Construction labor wage
         b = br.const_daily_wage
@@ -236,6 +243,16 @@ def add_shared_parameters(model, unit_dct, location_specific=False):
     # Dryer from HHX
     hhx_dryer_unit = unit_dct['HHXdryer']
     batch_setting_unit_params(hhx_dryer_data, model, hhx_dryer_unit)
+
+    # Biochar hauling distance (emissions only; Trucking CF 0.194 kg CO2-eq/t-km,
+    # consistent with 0.0635 kg diesel/t-km x diesel EF)
+    truck_unit = sys.flowsheet.unit.A11
+    b = 100
+    D = shape.Uniform(lower=50, upper=150)
+    @param(name='Biochar hauling distance', element=truck_unit, kind='coupled', units='km',
+           baseline=b, distribution=D)
+    def set_haul_distance(i):
+        truck_unit.single_truck.distance = i
 
     ##### Universal degradation parameters #####
     # Max methane emission

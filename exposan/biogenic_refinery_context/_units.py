@@ -104,15 +104,16 @@ class Biosolids(SanUnit):
         biosolids_AC = self.AC
         
         biosolids_tpy = self.biosolids_generated
-        biosolids.F_mass = biosolids_tpy * 1000/(365*24*(1-biosolids_MC)) # F_mass in kg/hr
-        
-        flow_rate_db = biosolids.F_mass * (1 - biosolids_MC) # kg-db / hr
-        
+        flow_rate_db = biosolids_tpy * 1000 / (365*24) # kg-db / hr
+
         biosolids.imass['AshContent'] = flow_rate_db * biosolids_AC # kg / hr
         biosolids.imass['FixedCarbon'] = flow_rate_db * biosolids_FC # kg / hr
         biosolids.imass['VolatileMatter'] = flow_rate_db * biosolids_VM  # kg / hr
-        
-        biosolids.imass['H2O'] = biosolids.F_mass * biosolids_MC  # kg/hr
+
+        # Water set from the dry flow so the stream moisture equals MC. (Previously
+        # H2O = F_mass * MC was taken after solids were added to F_mass, which
+        # overstated water, e.g., MC 0.75 -> 0.79, air-dried 0.59 -> 0.67.)
+        biosolids.imass['H2O'] = flow_rate_db * biosolids_MC / (1 - biosolids_MC)  # kg/hr
         biosolids._TN = flow_rate_db * self.N # kg / hr
         biosolids._COD = biosolids.imass['VolatileMatter'] * 1.74 # CODt / VS = 1.74 Ahnert et. al., (2021).
         #TODO might need to use .imass['N'] instead of .TN too?
@@ -270,6 +271,8 @@ class BiogenicRefineryCarbonizerBase(SanUnit):
         # Energy Conversion Efficiency needed to self-sustain the drying requirement,
         # reported as a ratio: drying demand / energy available (biosolids HHV - biochar HHV)
         self.ECE = Q_drying / (Q_biosolids - Q_biochar)    # - (ratio, not %)
+        # Energy in the pyrolysis vapors (py-gas and py-oil) available for drying
+        self.Q_available = Q_biosolids - Q_biochar         # MJ/hr
 
         # Calculate biochar volume (assuming density of 300 kg/m3 for biochar with 2% MC)
         biochar_density = 300  # kg/m3
@@ -734,9 +737,22 @@ class BiogenicRefineryHHXdryer(SanUnit):
         Q_latent = m_H2O_evap * self.deltaH_vap_H2O  # kJ/hr
         
         self.Q_drying = Q_sensible + Q_latent  # kJ/hr
-       
+
         self.Q_drying_norm = self.Q_drying / (m_dried_sludge) #kJ/kg-biosolids-db or MJ/ton
-        
+
+        # Drying demand if the feed is first mechanically dewatered to at least
+        # 25% solids (MC <= dewatered_MC_max). Used only for the net carbon
+        # footprint "with dewatering" scenario; Figure 5 keeps the ECHO-reported
+        # moisture above. Dewatering energy itself is not included.
+        H2O_dw = min(m_H2O_wet_sludge, self.dewatered_MC_max / (1 - self.dewatered_MC_max) * m_dried_sludge)  # kg/hr
+        if H2O_dw / (H2O_dw + m_dried_sludge) > 0.35:
+            self.Q_drying_dewatered = (
+                (m_dried_sludge * self.Cp_dried_sludge + H2O_dw * self.Cp_H2O) * delta_T
+                + (H2O_dw - target_H2O) * self.deltaH_vap_H2O
+                )  # kJ/hr
+        else:
+            self.Q_drying_dewatered = 0
+
         # Recalculate mass and volumetric flow of the dried feedstock passed to the carbonizer
         
         total_mass_out = waste_out.imass['AshContent'] + waste_out.imass['FixedCarbon']+ waste_out.imass['VolatileMatter'] + waste_out.imass['H2O']  # kg/hr
