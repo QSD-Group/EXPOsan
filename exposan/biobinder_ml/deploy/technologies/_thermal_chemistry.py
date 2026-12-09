@@ -138,25 +138,6 @@ def create_thermo(feedstock, config, technology):
     return tmo.Thermo(chemicals), composition, products, atoms
 
 
-def gasify(atoms, completion, co_fraction):
-    """Stoichiometric reforming plus an explicit methanation extent, kmol/h.
-
-    This is a constrained reaction scenario, not Gibbs equilibrium or kinetics.
-    Positive reaction water is consumed from the incoming liquid inventory.
-    """
-    # https://www.psi.ch/en/cpe/hydropilot : gas species and aqueous N boundary.
-    # CHONS balance derives reforming; completion/CO partition are explicit inputs.
-    C,H,O,N,S = atoms
-    co = C*co_fraction
-    hydrogen = H/2-1.5*N-S+2*C-O-co
-    if hydrogen < -1e-9:
-        raise ValueError('Selected elemental feed cannot support this reforming scenario')
-    methane = min(max(hydrogen,0.)/4, C-co)*completion
-    return dict(CO=co, CO2=C-co-methane, CH4=methane,
-                H2=max(hydrogen-4*methane,0.), NH3=N, H2S=S,
-                reaction_water=2*C-O-co-2*methane)
-
-
 def complete_gas_balance(atoms, water_kmol):
     """Nonnegative atom balance with a stated carbon-gas allocation objective.
 

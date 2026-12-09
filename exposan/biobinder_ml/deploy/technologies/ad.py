@@ -13,6 +13,7 @@ for license details.
 from math import log
 from dataclasses import dataclass
 from ._common import Feedstock, Economics, Equipment, Result, FEEDSTOCKS, positive, fraction
+from ._gas_markets import methane_sales
 
 NREL = 'https://www.nrel.gov/docs/fy13osti/57082.pdf'
 RNG_US_REFERENCE = 'https://www.epa.gov/system/files/documents/2024-01/pdh_full.pdf'
@@ -41,7 +42,6 @@ class ADConfig:
     cake_solids: float = .30
     solids_capture: float = .95
     land_acres_at_reference: float = 3.
-    rng_usd_mj: float = .012
     # EPA Table 4-10: compression/treatment, 2020 USD per scfm inlet gas.
     # https://www.epa.gov/system/files/documents/2024-01/pdh_full.pdf
     rng_usd_per_scfm_at_1000: float = 8300.
@@ -75,7 +75,7 @@ class ADConfig:
         for key in ('hrt_days', 'land_acres_at_reference'):
             positive(key, getattr(self, key))
         for key in ('electricity_kwh_t', 'heat_mj_t_slurry', 'upgrading_kwh_nm3_biogas',
-                    'rng_usd_mj', 'interconnection_usd'):
+                    'interconnection_usd'):
             positive(key, getattr(self, key), True)
 
 
@@ -189,6 +189,7 @@ def create_system(capacity_tpd=None, *, biogas_nm3_h=None, feedstock='food',
         power_demand += biogas*c.upgrading_kwh_nm3_biogas
     net_power = power_demand-generation
     h = e.operating_days*24
+    rng_market = methane_sales(rng,h)
     inventory = dict(electricity_import_kwh=max(net_power, 0)*h,
                      electricity_export_kwh=-max(-net_power, 0)*h,
                      heat_import_mj=heat_import*h, heat_export_mj=-heat_export*h,
@@ -281,10 +282,11 @@ def create_system(capacity_tpd=None, *, biogas_nm3_h=None, feedstock='food',
                        raw_methane_volume_fraction=methane_nm3_h/biogas if biogas else None,
                        retained_ammonia_kg_h=ammonia,
                        marketable_product_kg_year=marketable*h,
+                       rng_commodity_market=rng_market,
                        exported_energy_mj_year=rng*50*h+max(-net_power,0)*3.6*h+heat_export*h),
                   c.land_acres_at_reference*(capacity_tpd/REFERENCE_TPD)**.7,
                   revenues=dict(digestate=marketable*h/1000*f.product_price_usd_t,
-                                rng=rng*50*h*c.rng_usd_mj),
+                                rng=rng_market['annual_revenue_usd']),
                   notes=['Installed equipment allocation is assumed, calibrated to NREL bundled plant cost.',
                          'Named-feed biodegradability defaults are cited literature proxies. Without explicit reactor derating, yields represent corrected BMP screening, not validated full-scale performance.',
                          'Wet AD screening: high-solids/woody feeds require a different reactor/cost basis.',

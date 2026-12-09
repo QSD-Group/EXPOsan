@@ -37,6 +37,7 @@ from math import floor, isfinite
 __all__ = (
     'annual_quantity', 'production_support', 'rin_support', 'rng_rin_support',
     'clean_fuel_support', 'section45z_support', 'section45z_gaseous_support',
+    'section45v_support', 'section45q_support',
     'capital_grant', 'investment_credit', 'verified_carbon_support',
     'Support', 'support_schedule', 'with_incentives',
     'set_financing', 'lca_carbon_intensity',
@@ -233,6 +234,42 @@ def capital_grant(eligible_capital, award_fraction, *, eligible=False, cap=None)
                               eligible=eligible, cap=cap)
 
 
+# https://uscode.house.gov/us/usc/t26/s45V/
+def section45v_support(hydrogen_kg, emissions_rate, credit_rates, **kwargs):
+    """Gross 45V credit from pure H2 kg and well-to-gate kg CO2e/kg H2.
+
+    credit_rates are the four published tier rates in descending-CI order,
+    in the TEA dollar year and including the elected wage multiplier.
+    Eligibility and verification remain
+    explicit production_support inputs. Calendar duration is not inferred.
+    """
+    if not isfinite(float(emissions_rate)):
+        raise ValueError('finite 45V emissions_rate required')
+    rates=tuple(_nonnegative(x, 'credit rate') for x in credit_rates)
+    if len(rates)!=4 or tuple(sorted(rates))!=rates:
+        raise ValueError('four ascending published 45V tier rates required')
+    rate=(rates[3] if emissions_rate < .45 else rates[2] if emissions_rate < 1.5
+          else rates[1] if emissions_rate < 2.5 else rates[0] if emissions_rate <= 4 else 0.)
+    return production_support(hydrogen_kg,rate,**kwargs)
+
+
+# https://uscode.house.gov/us/usc/t26/s45Q/
+def section45q_support(stored_tonnes_CO2, rate_per_tonne, *,
+                       captured_tonnes_CO2=None, minimum_capture=12500., **kwargs):
+    """Gross industrial 45Q credit on verified stored pure carbon-oxide tonnes.
+
+    The caller supplies the applicable facility threshold, rate, storage/MRV
+    qualification and claim ownership. Captured gas mass is not stored CO2.
+    """
+    stored = _nonnegative(stored_tonnes_CO2, 'stored_tonnes_CO2')
+    captured = stored if captured_tonnes_CO2 is None else _nonnegative(
+        captured_tonnes_CO2, 'captured_tonnes_CO2')
+    if stored > captured + 1e-8:
+        raise ValueError('stored CO2 exceeds captured CO2')
+    quantity = stored if captured >= _nonnegative(minimum_capture, 'minimum_capture') else 0.
+    return production_support(quantity, rate_per_tonne, **kwargs)
+
+
 # Investment credits are tax benefits, not reductions in installed equipment cost:
 # https://www.irs.gov/instructions/i3468
 def investment_credit(eligible_basis, credit_fraction, **kwargs):
@@ -329,10 +366,18 @@ def with_incentives(base_tea):
     aggregate native tax cannot establish separate federal/state eligibility.
     Transfer/elective-pay cash belongs in incentive_schedule
     after realization adjustments and must not also reduce tax here.
+    Alternatively, monetized_tax_credit_schedule applies each gross eligible
+    credit against remaining tax and puts only its unused portion into native
+    incentives at unused_credit_realization. This is an explicit monetization
+    assumption, not automatic statutory refundability. Never duplicate the same
+    claim in incentive_schedule. Eligibility, ownership and calendar windows
+    remain the caller's responsibility.
     """
     class IncentivizedTEA(base_tea):
         incentive_schedule = None
         tax_credit_schedule = None
+        monetized_tax_credit_schedule = None
+        unused_credit_realization = 1.
 
         def _fill_tax_and_incentives(self, incentives, taxable_cashflow,
                                      nontaxable_cashflow, tax, depreciation):
@@ -343,6 +388,23 @@ def with_incentives(base_tea):
             if callable(credits):
                 credits = credits()
             first_year = self.duration[0] - len(self.construction_schedule)
+            monetized = self.monetized_tax_credit_schedule
+            if callable(monetized):
+                monetized = monetized()
+            if monetized is not None:
+                if credits is not None:
+                    raise ValueError('Use one tax-credit ledger to avoid duplicate claims')
+                realization = _fraction(self.unused_credit_realization,
+                                        'unused_credit_realization')
+                for year, credit in monetized.items():
+                    if type(year) is not int:
+                        raise ValueError('credit keys must be integer calendar years')
+                    credit = _nonnegative(credit, 'monetized tax credit')
+                    index = year - first_year
+                    if 0 <= index < len(tax):
+                        absorbed = min(credit, max(0., float(tax[index])))
+                        tax[index] -= absorbed
+                        incentives[index] += (credit - absorbed) * realization
             if credits is not None:
                 for year, credit in credits.items():
                     if type(year) is not int:

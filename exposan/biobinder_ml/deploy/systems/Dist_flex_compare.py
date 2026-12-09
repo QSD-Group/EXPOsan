@@ -57,6 +57,8 @@ from exposan.biobinder_ml._rf_htl_predictor import predict_htl_yields_from_rf
 from exposan.biobinder_ml._ml_features import FeatureDefaults
 from joblib import load
 from exposan.biobinder_ml._distill_utils_flex import add_runtime_LHK_LrHr_spec
+from exposan.biobinder_ml.deploy.technologies._transport import (
+    DEFAULT_DISTANCE_KM, DEFAULT_RATE_USD_DRY_T_KM)
 import os
 DISTILLATION_POLICY = "min_purchase_cost"
 
@@ -138,10 +140,15 @@ def create_system(
         biocrude_ratios=None,
         HTL_yields_override=None,
         distillation_policy = "min_purchase_cost",
-        heavy_route="binder"
+        heavy_route="binder",
+        feedstock_transport_distance_km=DEFAULT_DISTANCE_KM,
+        feedstock_transport_usd_dry_t_km=DEFAULT_RATE_USD_DRY_T_KM,
         ):
     if heavy_route not in ("binder", "chp"):
         raise ValueError("heavy_route must be binder or chp")
+    if not all(np.isfinite(v) and v >= 0 for v in (
+            feedstock_transport_distance_km,feedstock_transport_usd_dry_t_km)):
+        raise ValueError('Feedstock haul distance and tariff must be finite and nonnegative')
     qs.main_flowsheet.clear()
     clear_lca_registries()
     print(f"Received flowsheet: {flowsheet}")
@@ -743,16 +750,23 @@ def create_system(
         FeedstockTrans._run()        
         # Centralized HTL and upgrading, transport feedstock
         if decentralized_HTL is False:
-            dw_price = price_dct['trans_feedstock'] # $/dry mass
+            # PNNL-32731 pp.32-34: 78 km truck haul, 50 USD/dry tonne;
+            # common 2020 tariff, charged to the plant separately from tipping.
+            # https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-32731.pdf
+            dw_price = feedstock_transport_usd_dry_t_km/1000
             factor = 1 - FeedstockTrans.ins[0].imass['Water']/FeedstockTrans.ins[0].F_mass
+            FeedstockTrans.transportation_distance = feedstock_transport_distance_km
             FeedstockTrans.transportation_unit_cost = dw_price * factor
             BiocrudeTrans.transportation_unit_cost = 0
         # Decentralized HTL, centralized upgrading, transport biocrude
         elif decentralized_upgrading is False:
             FeedstockTrans.transportation_unit_cost = 0
             GGE_price = price_dct['trans_biocrude'] # $/GGE
-            # 1e3 to convert from kJ/hr to MJ/hr, 264.172 is m3/hr to gal/hr
-            factor = BiocrudeTrans.ins[0].HHV/1e3/(BiocrudeTrans.ins[0].F_vol*264.172)/_HHV_per_GGE
+            # PNNL-32731 biocrude tariff: USD/GGE over 100 miles. Convert
+            # MJ/kg to GGE/kg because the SAF surrogate price is USD/kg.
+            # https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-32731.pdf
+            mass = BiocrudeTrans.ins[0].F_mass
+            factor = BiocrudeTrans.ins[0].HHV/1e3/mass/_HHV_per_GGE if mass else 0.
             BiocrudeTrans.transportation_unit_cost = GGE_price * factor
         # Decentralized HTL and upgrading, no transportation needed
         else:

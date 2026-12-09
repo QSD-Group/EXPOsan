@@ -21,6 +21,7 @@ import argparse
 import contextlib
 import faulthandler
 from datetime import datetime
+from dataclasses import replace
 import hashlib
 import importlib.util
 import inspect
@@ -307,8 +308,12 @@ def shared_basis(config):
     fields = ('operating_days','lifetime','discount_rate','income_tax','start_year','depreciation',
               'construction_schedule','startup_months','startup_FOCfrac','startup_VOCfrac',
               'startup_salesfrac','working_capital_fraction','finance_interest','finance_years',
-              'finance_fraction','insurance_fraction','labor_burden','maintenance_fraction')
+              'finance_fraction','insurance_fraction','labor_burden','maintenance_fraction',
+              'feedstock_transport_distance_km','feedstock_transport_usd_dry_t_km')
     finance = {k:getattr(e,k) for k in fields}
+    transport = config.get('feedstock_transport',{})
+    finance['feedstock_transport_distance_km'] = transport.get('distance_km',e.feedstock_transport_distance_km)
+    finance['feedstock_transport_usd_dry_t_km'] = transport.get('usd_dry_t_km',e.feedstock_transport_usd_dry_t_km)
     electricity_price = config.get('electricity_price_usd_kwh')
     if electricity_price is None:
         electricity_price = config['htl'].get('system_kwargs',{}).get('EC_config',{}).get('electricity_price')
@@ -396,6 +401,15 @@ def htl_case(config,sample):
     if 'feedstock_composition_override' not in inspect.signature(factory).parameters:
         raise TypeError('HTL factory must explicitly accept feedstock_composition_override')
     kwargs = dict(config['htl'].get('system_kwargs',{}))
+    from technologies._transport import DEFAULT_DISTANCE_KM,DEFAULT_RATE_USD_DRY_T_KM
+    transport = config.get('feedstock_transport',{})
+    for name,value in (
+            ('feedstock_transport_distance_km',transport.get('distance_km',DEFAULT_DISTANCE_KM)),
+            ('feedstock_transport_usd_dry_t_km',transport.get('usd_dry_t_km',DEFAULT_RATE_USD_DRY_T_KM))):
+        if name in inspect.signature(factory).parameters:
+            kwargs[name] = value
+        elif transport:
+            raise TypeError('HTL factory does not expose the common feedstock haul basis')
     for reserved in ('feedstock_composition_override','central_dry_flowrate','HTL_yields_override'):
         if reserved in kwargs:
             raise ValueError(f'{reserved} would override the sampled feed or RF; configure it in the paired basis instead')
@@ -489,11 +503,15 @@ def htl_case(config,sample):
                        system_build=build_seconds,system_simulate=simulate_seconds))
     tools = recovery_tools()
     economics = tools.Economics.from_htl(tea,feedstock_price_usd_t=feed_price)
+    economics = replace(economics,
+        feedstock_transport_distance_km=transport.get('distance_km',DEFAULT_DISTANCE_KM),
+        feedstock_transport_usd_dry_t_km=transport.get('usd_dry_t_km',DEFAULT_RATE_USD_DRY_T_KM))
     finance = {k:getattr(economics,k) for k in (
         'operating_days','lifetime','discount_rate','income_tax','start_year','depreciation',
         'construction_schedule','startup_months','startup_FOCfrac','startup_VOCfrac',
         'startup_salesfrac','working_capital_fraction','finance_interest','finance_years',
-        'finance_fraction','insurance_fraction','labor_burden','maintenance_fraction')}
+        'finance_fraction','insurance_fraction','labor_burden','maintenance_fraction',
+        'feedstock_transport_distance_km','feedstock_transport_usd_dry_t_km')}
     metrics['financial_basis'] = finance
     import biosteam as bst
     finance.update(target_cepci=float(bst.CE),electricity_buy_usd_kwh=bst.PowerUtility.price,
@@ -555,6 +573,8 @@ def alternative_case(technology,config,sample,finance,feed_price):
     economic_kwargs = dict(finance)
     economic_kwargs.update(settings.get('economics',{}))
     economic_kwargs['feedstock_price_usd_t'] = feed_price
+    for name in ('feedstock_transport_distance_km','feedstock_transport_usd_dry_t_km'):
+        if name in finance: economic_kwargs[name] = finance[name]
     economics = tools.Economics(**economic_kwargs)
     cfg = dict(settings.get('config',{}))
     kwargs = dict(settings.get('system_kwargs',{}))

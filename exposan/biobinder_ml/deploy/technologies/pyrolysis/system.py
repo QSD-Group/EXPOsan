@@ -17,12 +17,14 @@ import numpy as np
 import biosteam as bst
 import qsdsan as qs
 from .._common import Feedstock, Economics, positive
+from .._transport import create_feedstock_transport
 from .._thermal_system import ThermalResult, _market, _native_cost_metadata
 from .._thermal_basis import default_product_markets
-from .process_settings import (PyrolysisConfig, CEPCI_2020, operating_prices,
+from .process_settings import (PyrolysisConfig, CEPCI_2020, GAL, operating_prices,
                                labor_basis, existing_feed_price, bio_oil_market)
 from .chemicals import create_chemicals
 from .equipment import cost_audit, EXCLUDED_ITEMS
+from .incentives import liquid_rin_revenues
 from .units import (FeedDryer, Conversion, Quench, OilFilter, OilStorage, Upgrading,
     HeavySplit, Hydrocracking, ProductFinishing, HydrogenPlant, HydrogenDistribution,
     HeatRecovery, BalanceOfPlant, ProductStorage, WaterDistribution, InventoryMaterials,
@@ -78,9 +80,7 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
     prices = operating_prices()
     thermo,composition,pyro,hydro = create_chemicals(f,c)
     dry = capacity_tpd*1000/24*(1-composition['Water'])
-    labor = labor_basis(dry)
-    e = replace(e, labor_usd_year=labor['annual_salary_usd'],
-        water_usd_t=prices['process_water']['price_2020']*1000,
+    e = replace(e, water_usd_t=prices['process_water']['price_2020']*1000,
         residue_disposal_usd_t=prices['ash_disposal']['price_2020']*1000,
         liquid_disposal_usd_t=0.)
     tag = ID or 'pyrolysis_'+c.scenario+'_'+uuid4().hex[:8]
@@ -100,8 +100,11 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
     feed = stream('feedstock', units='kg/hr',
                   **{k:v*capacity_tpd*1000/24 for k,v in composition.items()})
     feed.price = e.feedstock_price_usd_t/1000
+    hauled,haul_surrogate = stream('transported_feedstock'),stream('feedstock_trans_surrogate')
+    haul = create_feedstock_transport(tag+'_feedstock_transport',feed,e,out=hauled,surrogate=haul_surrogate)
+    path.append(haul); named['feedstock_transport'] = haul
     dried,vapor = stream('dried_feed'),stream('dryer_vapor',phase='g')
-    dryer = unit(FeedDryer,'dryer',feed,(dried,vapor),config=c,heating_agent=agent)
+    dryer = unit(FeedDryer,'dryer',hauled,(dried,vapor),config=c,heating_agent=agent)
     condensable,char,gas = stream('pyrolysis_vapors',native=True,phase='g'),stream('char',phase='s'),stream('pyrolysis_gas',phase='g')
     reactor = unit(Conversion,'conversion',dried,(condensable,char,gas),
                    config=c,yields=pyro,composition=composition,heating_agent=agent)
@@ -205,6 +208,16 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
                     source_cost_audit=_native_cost_metadata(u,name),
                     source='https://biosteam.readthedocs.io/en/latest/API/units/index.html'))
     hours = system.operating_hours
+    # NREL/TP-6A20-62548 section 6.5.7.1 scales integrated staffing with
+    # physical annual fuel gallons, independently of prices or marketability.
+    # https://docs.nlr.gov/docs/fy15osti/62548.pdf
+    annual_fuel_gallons = (sum(float(streams[name].F_vol)*hours/GAL
+                              for name in ('gasoline', 'diesel'))
+                          if c.scenario == 'hydrotreated' else None)
+    labor = labor_basis(dry, scenario=c.scenario,
+                        annual_fuel_gallons=annual_fuel_gallons)
+    e = replace(e, labor_usd_year=labor['annual_salary_usd'],
+                labor_burden=labor['labor_burden'])
     fuel_price_audit={};bio_oil_price_audit={}
     if isinstance(markets,str):
         if markets!='saf' or c.scenario!='hydrotreated':
@@ -223,6 +236,7 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         record['quality']['molecular_speciation']='Appendix F molecular components; no bulk product surrogate'
         mass = streams[name].F_mass*hours
         streams[name].price = record['revenue_usd_year']/mass if mass else 0.
+    rin_policy = liquid_rin_revenues(streams, hours, c, market_results)
     power = sum(float(u.power_utility.rate) for u in system.units)
     heat = sum(float(hu.duty) for u in system.units for hu in u.heat_utilities
                if hu.agent and hu.agent.isheating_agent)/1000
@@ -246,7 +260,7 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
     extras['sulfiding_agent'] = inventory['sulfiding_agent_kg']*prices['sulfiding_agent']['price_2020']
     hydrogen = streams['hydrogen_supply'].F_mass if 'hydrogen_supply' in streams else 0.
     extras['hydrogen_plant_catalysts'] = hydrogen*hours*prices['hydrogen_catalysts']['price_2020']
-    # Table 14 specifies the H2-plant catalyst expense per H2 throughput, not a
+    # PNNL-19009 Table 2-3 specifies H2-plant catalyst expense per H2 throughput, not a
     # physical mass. LCA requires a separate factor per kg hydrogen supplied.
     inventory['hydrogen_catalyst_basis_kg_H2'] = hydrogen*hours
     fossil_carbon = 0.
@@ -264,7 +278,7 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         'Catalyst packed density, dosing rates, storage time, staffing scaling and air-cooling fraction are explicit engineering scenarios.',
         'Dryer cost uses the native DrumDryer correlation; milling/contaminant removal are outside the PNNL conversion-plant equipment boundary.',
         'Wastewater and ash use the biobinder offsite-disposal boundary; aerobic WWT capital is excluded.',
-        'Table 14 H2-plant catalyst expense is retained literally at 3.6 USD/1000 scf H2 (2007); verify this unusually material expense before financial interpretation.',
+        'H2-plant catalyst expense follows PNNL-19009 Table 2-3: 0.044 USD/1000 scf H2 (2008), escalated to 2020 with PCEPI.',
         'Hydrogen PSA recoveries follow the report basis; gas partition, steam-driver efficiency and transfer to waste feeds require independent validation.',
         'F-3 omits oligomer Cp/transport data; analogue estimates and ideal liquid activity coefficients require sensitivity review.',
         'F-3 cellobiose Psat and printed normal Tb are inconsistent; the printed correlation is retained and audited.',
@@ -287,8 +301,12 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         steam_driver_power_kw=drivers.generated_kw if c.scenario == 'hydrotreated' else 0.,
         cooling_cost_basis='Onsite tower: water, chemicals and power explicitly inventoried; no duplicate cooling-service charge.',
         native_warnings=list(dict.fromkeys(str(w.message) for w in caught)),comparison_ready=False)
+    design['RIN_policy'] = rin_policy
+    if rin_policy['enabled']:
+        notes.append('D3 gasoline (Row M) and D7 diesel (Row L) RIN sales assume approved cellulosic final-fuel pathways; sold eligible gallons only. Dated market D3 price is the D7 parity proxy, deflated to 2020 USD with the 20% trading discount applied once; taxable RIN revenue is separate from fuel prices. Mixed-waste eligibility and biomass-only process-energy requirements remain explicit approval assumptions.')
     result = PyrolysisResult('fast_pyrolysis_'+c.scenario,f,e,capacity_tpd,equipment,flows,inventory,design,c.land_acres,
         revenues={**{k:v['revenue_usd_year'] for k,v in market_results.items()},
+                  **rin_policy['annual_revenues'],
                   'electricity':-inventory['electricity_export_kwh']*e.electricity_sell_usd_kwh},
         extra_costs=extras,notes=notes,
         native_system=system,native_streams=streams,config=c)

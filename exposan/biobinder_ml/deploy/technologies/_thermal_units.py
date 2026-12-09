@@ -15,9 +15,8 @@ import numpy as np
 import biosteam as bst
 from biosteam.units.design_tools import PressureVessel, CEPCI_by_year
 from ._thermal_basis import CostBasis
-from ._thermal_chemistry import ELEMENTS, atom_vector, gasify, complete_gas_balance, FEED_FORMULAS
+from ._thermal_chemistry import ELEMENTS, atom_vector, complete_gas_balance, FEED_FORMULAS
 
-PNNL = 'https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-23227.pdf'
 NREL = 'https://digital.library.unt.edu/ark:/67531/metadc1015731/m2/1/high_res_d/993332.pdf'
 SEIDER = 'https://biosteam.readthedocs.io/en/latest/_modules/biosteam/units/design_tools/pressure_vessel.html'
 
@@ -29,21 +28,6 @@ PYROLYZER = CostBasis(836000., 500000/24, 'kg dry feed/h', 2007,
     .6, installation_factor=3.02,
     scaling_basis='engineering six-tenths scaling assumption; source gives reference equipment only',
     scope='reactor only; excludes cyclones, condensation, feed preparation and utilities')
-
-# https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-23227.pdf
-# Appendix B, PSA-310: 1.75 million USD purchase, 10 mmscfd hydrogen, 2004 USD.
-HYDROGEN_PSA = CostBasis(1750000., 10., 'mmscfd H2 at 60 F, 1 atm', 2004,
-    444.2, PNNL, 'Appendix B, PSA-310, hydrogen recycle PSA',
-    .8, installation_factor=2.47,
-    scope='hydrogen separation package; product compression is separate')
-
-# https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-23227.pdf
-# Appendix B SP240A, Kreb's Feb 2009 quote: 5 million USD at 968859 lb/h.
-HYDROCYCLONE = CostBasis(5e6, 968859*.45359237, 'kg slurry/h', 2009,
-    521.9, PNNL, 'Appendix B SP240A hydrocyclone, Kreb Engineering quote',
-    .65, installation_factor=2.1,
-    scope='high-pressure solids-removal proxy, not a validated supercritical salt separator')
-
 
 def equipment_basis(config, key, default):
     basis = config.cost_overrides.get(key,default)
@@ -161,6 +145,8 @@ class Conversion(bst.Unit, PressureVessel):
     _vessel_type = 'Vertical'
 
     def _init(self, technology, config, composition, products, **kwargs):
+        if technology not in ('fast_pyrolysis','htc'):
+            raise ValueError('HTG conversion belongs to technologies.htg; archived scenarios require technologies.legacy.htg')
         self.technology = technology
         self.config = config
         self.reference_composition = composition
@@ -179,34 +165,22 @@ class Conversion(bst.Unit, PressureVessel):
             raise ValueError('Changed organic composition: rebuild the thermochemical system/property package')
         atoms = sum((float(feed.imol[k])*atom_vector(self.chemicals[k]) for k in FEED_FORMULAS),np.zeros(5))
         water = float(feed.imol['Water'])
-        if self.technology == 'htg':
-            converted = atoms*self.config.gasification_conversion
-            for k in FEED_FORMULAS:
-                out.imol[k] *= 1-self.config.gasification_conversion
-            gases = gasify(converted, self.config.methanation_completion,self.config.co_carbon_fraction)
-            remaining_water = water-gases.pop('reaction_water')
-            if remaining_water < -1e-9:
-                raise ValueError('Insufficient reaction water for selected HTG conversion')
-            out.imol['Water'] = max(remaining_water,0.)
-            for name, value in gases.items():
-                out.imol[name] = value
-        else:
-            for k in FEED_FORMULAS:
-                out.imol[k] = 0.
-            residual = atoms.copy()
-            for ID, retention in (
-                ('PyrolysisOil',self.config.oil_retention),
-                ('BiocharMatrix' if self.technology == 'fast_pyrolysis' else 'HydrocharMatrix', self.config.char_retention),
-                ('AqueousOrganics',self.config.aqueous_retention)):
-                if ID not in self.chemicals:
-                    continue
-                retained = atoms*np.array([retention.get(e,0.) for e in ELEMENTS])
-                formula = atom_vector(self.chemicals[ID])
-                index = int(np.argmax(formula))
-                out.imol[ID] = retained[index]/formula[index]
-                residual -= retained
-            for name, value in complete_gas_balance(residual,water).items():
-                out.imol[name] = value
+        for k in FEED_FORMULAS:
+            out.imol[k] = 0.
+        residual = atoms.copy()
+        for ID, retention in (
+            ('PyrolysisOil',self.config.oil_retention),
+            ('BiocharMatrix' if self.technology == 'fast_pyrolysis' else 'HydrocharMatrix', self.config.char_retention),
+            ('AqueousOrganics',self.config.aqueous_retention)):
+            if ID not in self.chemicals:
+                continue
+            retained = atoms*np.array([retention.get(e,0.) for e in ELEMENTS])
+            formula = atom_vector(self.chemicals[ID])
+            index = int(np.argmax(formula))
+            out.imol[ID] = retained[index]/formula[index]
+            residual -= retained
+        for name, value in complete_gas_balance(residual,water).items():
+            out.imol[name] = value
         if out.mol.min() < -1e-9:
             raise ValueError('Negative component flow after conversion')
 
@@ -277,39 +251,6 @@ class Conversion(bst.Unit, PressureVessel):
             self.baseline_purchase_costs.update({k:v*d['Number of vessels'] for k,v in costs.items()})
 
 
-class SaltSeparator(bst.Unit):
-    """Specified ash/brine recovery with a published high-pressure solids budget."""
-    _N_ins = 1
-    _N_outs = 2
-    def _init(self, config):
-        self.config = config
-        self.cost_audit = []
-
-    def _run(self):
-        feed, = self.ins
-        clean, brine = self.outs
-        clean.copy_like(feed)
-        brine.empty()
-        brine.T, brine.P = feed.T, feed.P
-        brine.imass['Ash'] = float(feed.imass['Ash'])*self.config.salt_capture
-        brine.imass['Water'] = min(float(feed.imass['Water']),
-            float(brine.imass['Ash'])*self.config.brine_water_per_kg_ash)
-        clean.mol[:] -= brine.mol
-
-    def _design(self):
-        self.design_results['Slurry kg/h'] = float(self.ins[0].F_mass)
-
-    def _cost(self):
-        basis = equipment_basis(self.config,'salt_separator',HYDROCYCLONE)
-        audit = basis.estimate(self.design_results['Slurry kg/h'],bst.CE,self.config.cost_year)
-        self.cost_audit = [audit]
-        if audit['purchase_usd'] is None:
-            self.installed_costs['High-pressure solids separator'] = audit['installed_usd']
-        else:
-            self.baseline_purchase_costs['High-pressure solids separator'] = audit['purchase_usd']
-            self.F_BM['High-pressure solids separator'] = basis.installation_factor
-
-
 class GasLiquidSeparator(bst.Flash):
     """Explicit empirical cooled-gas split with native flash-vessel sizing/cost.
 
@@ -378,81 +319,6 @@ class HotCyclone(bst.Splitter):
         else:
             self.baseline_purchase_costs['Hot cyclone'] = audit['purchase_usd']
             self.F_BM['Hot cyclone'] = basis.installation_factor
-
-
-class ProductSeparator(bst.Splitter):
-    """Specified component recoveries; costs are separate from purity assumptions."""
-    def _init(self, target, config, route):
-        self.target = target
-        self.config = config
-        self.route = route
-        split = {k:config.impurity_recovery for k in self.chemicals.IDs}
-        split[target] = config.gas_recovery
-        split['Water'] = 0.
-        super()._init(split=split)
-        self.cost_audit = []
-
-    def _design(self):
-        gas = self.ins[0]
-        # 60 F/1 atm standard volume (not 0 C normal volume).
-        self.design_results['H2 mmscfd'] = float(gas.imol['H2'])*23.690*24/0.028316846592/1e6
-        self.design_results['Raw gas scfm'] = float(gas.F_mol)*23.690/0.028316846592/60
-
-    def _cost(self):
-        self.cost_audit = []
-        if self.route == 'hydrogen':
-            basis = equipment_basis(self.config,'gas_purification',HYDROGEN_PSA)
-            size = self.design_results['H2 mmscfd']
-        else:
-            # https://www.epa.gov/system/files/documents/2024-01/pdh_full.pdf
-            # Table 4-10: 2020 USD, treatment+compression 8300 USD/scfm at1000
-            # and6200 at6000 scfm. Installed LFG-to-RNG package is a service proxy.
-            from math import log
-            exponent = 1+log(6200/8300)/log(6)
-            default = CostBasis(
-                8300000.,1000.,'scfm raw gas at 60 F, 1 atm',2020,596.2,
-                'https://www.epa.gov/system/files/documents/2024-01/pdh_full.pdf',
-                'Table 4-10, LFG-to-RNG treatment and compression',exponent,kind='installed',
-                scope='bundled treatment and compression; no second compressor capital')
-            basis = equipment_basis(self.config,'gas_purification',default)
-            size = self.design_results['Raw gas scfm']
-        if size <= 0:
-            return
-        audit = basis.estimate(size,bst.CE,self.config.cost_year)
-        self.cost_audit = [audit]
-        if audit['purchase_usd'] is None:
-            self.installed_costs['Gas purification package'] = audit['installed_usd']
-        else:
-            self.baseline_purchase_costs['Gas purification package'] = audit['purchase_usd']
-            self.F_BM['Gas purification package'] = basis.installation_factor
-
-
-class BundledCompressor(bst.IsothermalCompressor):
-    """Native compressor work; capital belongs to the RNG package once."""
-    def _cost(self):
-        pass
-
-
-class MinimumReciprocatingCompressor(bst.IsothermalCompressor):
-    """Native work, with an installed minimum-size reciprocating package budget."""
-    def _cost(self):
-        if not self.ins[0].F_mass:
-            return
-        # https://biosteam.readthedocs.io/en/latest/_modules/biosteam/units/compressor.html
-        # Seider reciprocating correlation:100-20000 hp,5-7000 acfm.
-        # Budget a minimum100 hp/5 acfm package below that range, rather than
-        # extrapolating its purchase equation below the stated lower limit.
-        # Actual operating power remains the native thermodynamic requirement;
-        # part-load efficiency/turndown still requires a vendor performance curve.
-        d = self.design_results
-        alg = self.baseline_cost_algorithms['Reciprocating']
-        number = d['Compressors in parallel']
-        power = float(self.power_utility.get_property('consumption','hp'))/number
-        rating = max(power,alg.hp_bounds[0])
-        d['Cost-rated power per compressor hp'] = rating
-        d['Minimum rated inlet acfm'] = max(float(self.ins[0].get_total_flow('cfm'))/number,alg.acfm_bounds[0])
-        self.baseline_purchase_costs['Compressor(s)'] = number*bst.CE/alg.CE*alg.cost(rating)
-        self.F_D['Compressor(s)'] = self.design_factors[d['Driver']]
 
 
 class OffgasOxidizer(bst.ThermalOxidizer):

@@ -13,6 +13,11 @@
     "workers": 8,
     "tea_overrides": {},
     "feedstock_price_usd_t": null,
+    "feedstock_transport": {
+        "distance_km": 78.0,
+        "usd_dry_t_km": 0.6824479869431235,
+        "_comment": "Plant-paid truck haul from common waste aggregation points to every centralized route, before water addition/drying. PNNL-32731 pp.32-34: 50 USD/dry metric tonne over 78 km, multiplied once by SAF PCEPI2020/PCEPI2016=1.0646188596312727. Tipping income separate. Decentralized HTL keeps onsite feedstock and biocrude-only haul. https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-32731.pdf"
+    },
     "htl": {
         "factory": "systems/Dist_flex_compare.py:create_system",
         "system_kwargs": {
@@ -165,7 +170,6 @@
     "ad_rng": {
         "config": {
             "route": "rng",
-            "rng_usd_mj": 0.012,
             "interconnection_usd": 0.0,
             "rng_usd_per_scfm_at_1000": 8300.0,
             "rng_usd_per_scfm_at_6000": 6200.0

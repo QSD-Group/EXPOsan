@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, asdict
 from math import isfinite
 import json
 import warnings
+from ._transport import DEFAULT_DISTANCE_KM, DEFAULT_RATE_USD_DRY_T_KM
 
 
 def positive(name, value, allow_zero=False):
@@ -118,6 +119,8 @@ class Economics:
     labor_usd_year: float = 150_000.
     other_opex_usd_t: float = 5.
     feedstock_price_usd_t: float = -40.  # Negative is the single gate-fee income.
+    feedstock_transport_distance_km: float = DEFAULT_DISTANCE_KM
+    feedstock_transport_usd_dry_t_km: float = DEFAULT_RATE_USD_DRY_T_KM
     electricity_buy_usd_kwh: float = .10
     electricity_sell_usd_kwh: float = .07
     heat_buy_usd_mj: float = .01
@@ -240,6 +243,7 @@ class Result:
         follow Economics. No replacement capex, incentives or inflation.
         """
         e, q, inv = self.economics, self.annual_tonnes, self.inventory_annual
+        from ._transport import feedstock_transport_cost
         installed = sum(i['installed_usd'] for i in self.equipment)
         if native_system is not None:
             native_installed = native_system.installed_equipment_cost
@@ -254,6 +258,7 @@ class Result:
                      insurance=fixed*e.insurance_fraction, labor=e.labor_usd_year*(1+e.labor_burden),
                      other=q*e.other_opex_usd_t,
                      feedstock=max(e.feedstock_price_usd_t, 0)*q,
+                     feed_transport=feedstock_transport_cost(self,native_system),
                      electricity=inv.get('electricity_import_kwh', 0)*e.electricity_buy_usd_kwh,
                      heat=inv.get('heat_import_mj', 0)*e.heat_buy_usd_mj,
                      diesel=inv.get('diesel_l', 0)*e.diesel_usd_l,
@@ -273,6 +278,7 @@ class Result:
         finance, native_tea = cashflow_analysis(e, fixed, land, fixed_opex, opex-fixed_opex, sales,
                                                native_system=native_system,return_tea=True)
         finance['financial_assumptions'].update(target_cepci=e.target_cepci,
+            feedstock_transport=self.design['feedstock_transport'],
             electricity_buy_usd_kwh=e.electricity_buy_usd_kwh,
             electricity_sell_usd_kwh=e.electricity_sell_usd_kwh,
             installed_capital_basis='bundled installed correlations; no additional equipment BM factor')

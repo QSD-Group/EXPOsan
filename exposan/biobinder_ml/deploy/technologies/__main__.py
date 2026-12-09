@@ -20,14 +20,12 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from technologies import (create_ad_system, create_composting_system, ADConfig,
                               CompostConfig, Feedstock, Economics, FEEDSTOCKS,
-                              create_fast_pyrolysis_system, create_htc_system, create_htg_system,
-                              FastPyrolysisConfig, HTCConfig, HTGConfig)
+                              create_htc_system, create_htg_system, HTCConfig, HTGConfig)
     from technologies._composition import feedstock_module
 else:
     from . import (create_ad_system, create_composting_system, ADConfig,
                    CompostConfig, Feedstock, Economics, FEEDSTOCKS,
-                   create_fast_pyrolysis_system, create_htc_system, create_htg_system,
-                   FastPyrolysisConfig, HTCConfig, HTGConfig)
+                   create_htc_system, create_htg_system, HTCConfig, HTGConfig)
     from ._composition import feedstock_module
 
 
@@ -67,8 +65,13 @@ def main():
             parser.error('Thermochemical --route must be methane or hydrogen for HTG')
         if args.route and args.technology != 'htg':
             parser.error('--route is only applicable to AD or HTG')
-        configs = dict(fast_pyrolysis=FastPyrolysisConfig,htc=HTCConfig,htg=HTGConfig)
-        factories = dict(fast_pyrolysis=create_fast_pyrolysis_system,htc=create_htc_system,htg=create_htg_system)
+        configs = dict(htc=HTCConfig,htg=HTGConfig)
+        factories = dict(htc=create_htc_system,htg=create_htg_system)
+        if args.technology == 'fast_pyrolysis':
+            from importlib import import_module
+            archived = import_module('.legacy.fast_pyrolysis', __package__ or 'technologies')
+            configs['fast_pyrolysis'] = archived.FastPyrolysisConfig
+            factories['fast_pyrolysis'] = archived.create_system
         settings = json.loads(args.config.read_text(encoding='utf-8-sig')) if args.config else {}
         if args.technology == 'htg' and args.route:
             if 'route' in settings and settings['route'] != args.route:

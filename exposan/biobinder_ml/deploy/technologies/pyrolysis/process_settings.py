@@ -16,6 +16,7 @@ import ast
 from pathlib import Path
 
 REPORT = 'https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-23053.pdf'
+HYDROGEN_CATALYST_REPORT = 'https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-19009.pdf'
 CEPCI_2011 = 585.7
 CEPCI_2020 = 596.2
 LB = .45359237
@@ -111,10 +112,27 @@ class PyrolysisConfig:
     # replace the Table 5 targets. Ash remains a separate conserved stream.
     yield_targets_daf: dict | None = None
     calibration_source: str = ''
+    rin_credit_case: str = 'D3_D7'
+    rin_eligible_fraction: float = 1.
+    rin_retained_share: float = 1.
+    rin_prices_2020: dict | None = None
+    rin_equivalence_values: dict | None = None
 
     def __post_init__(self):
         if self.scenario not in ('bio_oil', 'hydrotreated'):
             raise ValueError('scenario must be bio_oil or hydrotreated')
+        if self.rin_credit_case not in ('uncredited', 'D3_D7'):
+            raise ValueError('rin_credit_case must be uncredited or D3_D7')
+        for name in ('rin_eligible_fraction', 'rin_retained_share'):
+            value = getattr(self, name)
+            if not isfinite(value) or not 0 <= value <= 1:
+                raise ValueError(f'{name} must be finite in [0, 1]')
+        for name, allowed in (('rin_prices_2020', {'D3', 'D7'}),
+                              ('rin_equivalence_values', {'gasoline', 'diesel'})):
+            values = getattr(self, name)
+            if values is not None and (set(values)-allowed or any(
+                    not isfinite(v) or v < 0 for v in values.values())):
+                raise ValueError(f'{name} requires finite nonnegative values for {sorted(allowed)}')
         if self.cost_year != 2020:
             raise ValueError('This cost basis is fixed at 2020 USD')
         if not (0 < self.gasoline_cut_temperature_c < self.diesel_end_temperature_c < 500):
@@ -148,7 +166,7 @@ class PyrolysisConfig:
 
 
 def operating_prices():
-    """Return Table 14 prices and their original year/unit, escalated by PCEPI."""
+    """Return PNNL operating prices and their original year/unit, escalated by PCEPI."""
     import qsdsan as qs
     import thermosteam as tmo
     index = qs.utils.tea_indices['PCEPI']
@@ -158,7 +176,9 @@ def operating_prices():
         stabilizer_catalyst=(60., 2011, 'USD/lb', 1/LB),
         hydrotreater_catalyst=(15.5, 2007, 'USD/lb', 1/LB),
         hydrocracker_catalyst=(15.5, 2007, 'USD/lb', 1/LB),
-        hydrogen_catalysts=(3.6, 2007, 'USD/1000 scf H2', SCF_KMOL/1000/2.01588),
+        # PNNL-19009 Table 2-3: 0.044 USD/1000 scf H2, escalated to 2008 USD.
+        # https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-19009.pdf
+        hydrogen_catalysts=(.044, 2008, 'USD/1000 scf H2', SCF_KMOL/1000/2.01588),
         sulfiding_agent=(.799, 2007, 'USD/lb', 1/LB),
         natural_gas=(5.1, 2011, 'USD/1000 scf', SCF_KMOL/1000/ng_mw),
         process_water=(100.08, 2007, 'cent/1000 US gal', .01/(1000*GAL*1000)),
@@ -168,7 +188,8 @@ def operating_prices():
         solids_disposal=(18., 2007, 'USD/short ton', 1/(2000*LB)),
         wastewater_disposal=(2.07, 2007, 'USD/100 ft3', 1/(100*.028316846592)),
     )
-    return {k:dict(source=REPORT, locator='Table 14', original_value=v,
+    return {k:dict(source=HYDROGEN_CATALYST_REPORT if k == 'hydrogen_catalysts' else REPORT,
+        locator='Table 2-3' if k == 'hydrogen_catalysts' else 'Table 14', original_value=v,
         original_year=y, original_unit=u, year_factor=index[2020]/index[y],
         index='QSDsan PCEPI', target_year=2020,
         price_2020=v*factor*index[2020]/index[y],
@@ -176,22 +197,89 @@ def operating_prices():
         for k,(v,y,u,factor) in entries.items()}
 
 
-def labor_basis(dry_kg_h):
-    """Table 15 roster, both scenarios; sublinear throughput staffing scenario."""
-    import qsdsan as qs
-    # Table 15 publishes rounded position totals and a 4,055,000 USD/yr total.
-    positions = (('Plant manager', 161400, 1), ('Plant engineer', 76800, 1),
-        ('Maintenance supervisor', 62600, 1), ('Lab manager', 61500, 1),
-        ('Shift supervisor', 52700, 5), ('Lab technician', 43900, 3),
-        ('Maintenance technician', 43900, 16), ('Shift operator', 52700, 40),
-        ('Yard employee', 30700, 12), ('Clerks and secretaries', 39500, 3))
-    factor = qs.utils.tea_indices['PCEPI'][2020]/qs.utils.tea_indices['PCEPI'][2011]
-    scale = (dry_kg_h/REFERENCE_DRY_KG_H)**.25
-    return dict(positions=positions, reference_salaries_usd_2011=4_055_000.,
-        original_year=2011, target_year=2020, year_index='QSDsan PCEPI',
-        year_factor=factor, scale_factor=scale, scaling_exponent=.25,
-        scaling_status='staffing scenario; Table 15 supplies only the 2000 dry t/day roster',
-        annual_salary_usd=4_055_000*factor*scale, source=REPORT, locator='Table 15')
+def labor_basis(dry_kg_h, *, scenario, annual_fuel_gallons=None):
+    """Return scenario-specific staffing, payroll and overhead in 2020 USD.
+
+    The raw-oil route uses a fixed 110-dry-short-ton/day HTL roster proxy.
+    The integrated route scales positions with annual gasoline/diesel volume.
+    Position counts cover all shifts and may be fractional under NREL scaling.
+    """
+    if not isfinite(dry_kg_h) or dry_kg_h <= 0:
+        raise ValueError('dry_kg_h must be finite and positive')
+    dry_short_tpd = dry_kg_h*24/(2000*LB)
+    if scenario == 'bio_oil':
+        # PNNL-37046 Table 10, p. 39: 110 dry short tons/day; salaries in
+        # 2020 USD/year; benefits and general overhead=90% of salaries.
+        # Published extended costs retain the table's dollar rounding.
+        # https://www.osti.gov/servlets/purl/2481290
+        positions = (('Plant manager', 178304, 1), ('Plant engineer', 84907, 1),
+            ('Maintenance supervisor', 69138, 1), ('Lab manager', 67925, 1),
+            ('Shift supervisor', 58222, 3), ('Lab technician', 48518, 1),
+            ('Maintenance technician', 48518, 1), ('Shift operator', 58222, 4),
+            ('Yard employee', 33963, 1), ('Clerks and secretaries', 43666, 1))
+        extended_costs = (178304, 84907, 69138, 67925, 174665, 48518,
+                          48518, 232887, 33963, 43666)
+        rows = [dict(position=name, reference_positions=count, positions=count,
+                     annual_salary_usd=salary, scaling_exponent=0.,
+                     annual_cost_usd=cost)
+                for (name, salary, count), cost in zip(positions, extended_costs)]
+        salary = float(sum(extended_costs))
+        burden = .90
+        basis = dict(positions=positions, staffing=rows,
+            reference_salaries_usd=salary, original_year=2020, target_year=2020,
+            year_index='Already 2020 USD', year_factor=1.,
+            reference_dry_short_tpd=110., actual_dry_short_tpd=dry_short_tpd,
+            scale_factor=1., scaling_exponent=0.,
+            scaling_status='Fixed 110-dry-short-ton/day HTL roster proxy; no off-design staffing scaling',
+            source='https://www.osti.gov/servlets/purl/2481290',
+            locator='Table 10, printed page 39')
+    elif scenario == 'hydrotreated':
+        if (annual_fuel_gallons is None or not isfinite(annual_fuel_gallons)
+                or annual_fuel_gallons < 0):
+            raise ValueError('annual_fuel_gallons must be finite and nonnegative for hydrotreating')
+        import qsdsan as qs
+        # NREL/TP-6A20-62548 Figure 5 and section 6.5.7.1, pp. 19-20:
+        # Iowa-default salaries (2011 USD/year), 60.6 million US gal/year,
+        # exponent=0.225 for the four listed operating/technical roles;
+        # other positions remain fixed. Employer labor overhead=28%.
+        # https://docs.nlr.gov/docs/fy15osti/62548.pdf
+        positions = (('Plant manager', 156983, 1), ('Plant engineer', 74698, 1),
+            ('Maintenance supervisor', 60887, 1), ('Lab manager', 59817, 1),
+            ('Shift supervisor', 51258, 5), ('Lab technician', 42698, 3),
+            ('Maintenance technician', 42698, 16), ('Shift operator', 51258, 40),
+            ('Yard employee', 29860, 12), ('Clerks and secretaries', 38419, 3))
+        scaled_roles = {'Lab technician', 'Maintenance technician',
+                        'Shift operator', 'Yard employee'}
+        factor = qs.utils.tea_indices['PCEPI'][2020]/qs.utils.tea_indices['PCEPI'][2011]
+        ratio = annual_fuel_gallons/60_600_000.
+        rows = []
+        for name, salary_2011, count in positions:
+            exponent = .225 if name in scaled_roles else 0.
+            staff = count*ratio**exponent
+            annual_salary = salary_2011*factor
+            rows.append(dict(position=name, reference_positions=count,
+                positions=staff, annual_salary_usd=annual_salary,
+                scaling_exponent=exponent, annual_cost_usd=annual_salary*staff))
+        salary = sum(row['annual_cost_usd'] for row in rows)
+        burden = .28
+        basis = dict(positions=positions, staffing=rows,
+            reference_salaries_usd=sum(wage*count for _, wage, count in positions),
+            original_year=2011, target_year=2020, year_index='QSDsan PCEPI',
+            year_factor=factor, location_basis='Iowa default salaries',
+            location_factor=1., actual_dry_short_tpd=dry_short_tpd,
+            annual_fuel_US_gallons=annual_fuel_gallons,
+            reference_fuel_US_gallons_year=60_600_000., scale_factor=ratio,
+            scaling_exponent=None,
+            scaling_status='Position-specific annual fuel-volume scaling; fixed supervisory and management positions',
+            source='https://docs.nlr.gov/docs/fy15osti/62548.pdf',
+            locator='Figure 5 and section 6.5.7.1, printed pages 19-20')
+    else:
+        raise ValueError('scenario must be bio_oil or hydrotreated')
+    basis.update(annual_salary_usd=salary, labor_burden=burden,
+        annual_labor_overhead_usd=salary*burden,
+        annual_labor_cost_usd=salary*(1+burden),
+        total_positions=sum(row['positions'] for row in rows))
+    return basis
 
 
 def existing_feed_price(name):

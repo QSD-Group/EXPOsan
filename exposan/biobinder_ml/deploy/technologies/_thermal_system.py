@@ -143,6 +143,7 @@ class ThermalResult(Result):
         if native_system is not None and native_system is not self.native_system:
             raise ValueError('Use the native system owned by this result')
         e, inv, q = self.economics, self.inventory_annual, self.annual_tonnes
+        from ._transport import feedstock_transport_cost
         installed = float(self.native_system.installed_equipment_cost)
         factors = _capital_factors()
         direct_factor = 1+sum(factors[k] for k in ('warehouse','site_development','additional_piping'))
@@ -153,6 +154,7 @@ class ThermalResult(Result):
         costs = dict(maintenance=installed*e.maintenance_fraction,
             insurance=fixed*e.insurance_fraction,labor=e.labor_usd_year*(1+e.labor_burden),
             other=q*e.other_opex_usd_t,feedstock=max(e.feedstock_price_usd_t,0)*q,
+            feed_transport=feedstock_transport_cost(self,self.native_system),
             electricity=inv.get('electricity_import_kwh',0)*e.electricity_buy_usd_kwh,
             heat=inv.get('heat_import_mj',0)*e.heat_buy_usd_mj,
             cooling=inv.get('cooling_mj',0)*self.design['cooling_price_usd_mj'],
@@ -166,6 +168,7 @@ class ThermalResult(Result):
         opex,sales = sum(costs.values()),sum(revenues.values())
         finance,tea = cashflow_analysis(e,fixed,land,foc,opex-foc,sales,
                                        native_system=self.native_system,return_tea=True)
+        finance['financial_assumptions']['feedstock_transport'] = self.design['feedstock_transport']
         wc = fixed*e.working_capital_fraction
         r,n = e.discount_rate,e.lifetime
         crf = r/(1-(1+r)**-n) if r else 1/n
@@ -218,28 +221,24 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
     consistently with AD/composting. Product-use credits are not presumed.
     """
     import biosteam as bst
-    from ._thermal_units import (Conversion, WaterHX, WaterRecuperator, SaltSeparator,
-        GasLiquidSeparator, ProductSeparator, BundledCompressor, HotCyclone, OffgasOxidizer,
-        BoundedCentrifuge, MinimumReciprocatingCompressor, OilCondenser)
+    from ._thermal_units import (Conversion, WaterHX, WaterRecuperator,
+        GasLiquidSeparator, HotCyclone, OffgasOxidizer, BoundedCentrifuge, OilCondenser)
     positive('capacity_tpd',capacity_tpd)
     positive('cooling_price_usd_mj',cooling_price_usd_mj,True)
     c = config or ThermalConfig()
     e = economics or Economics.from_htl()
     if e.engineering_fraction or e.contingency_fraction or e.site_development_usd_acre:
         raise ValueError('Thermochemical TEA already applies HTL capital factors; additional generic capital adders would double count')
-    if technology not in ('fast_pyrolysis','htc','htg_methane','htg_hydrogen'):
-        raise ValueError('Unknown thermochemical technology')
-    is_htg = technology.startswith('htg_')
-    mode = 'htg' if is_htg else technology
-    allowed_costs = {'pyrolyzer','cyclone'} if mode == 'fast_pyrolysis' else {'reactor','salt_separator','gas_purification'} if is_htg else {'reactor'}
+    if technology not in ('fast_pyrolysis','htc'):
+        raise ValueError('Unknown thermochemical technology; use technologies.htg.create_system for HTG')
+    mode = technology
+    allowed_costs = {'pyrolyzer','cyclone'} if mode == 'fast_pyrolysis' else {'reactor'}
     if set(c.cost_overrides)-allowed_costs:
         raise ValueError(f'Unknown/inapplicable cost overrides: {sorted(set(c.cost_overrides)-allowed_costs)}')
     if technology == 'fast_pyrolysis' and not 673.15 <= c.temperature_k <= 873.15:
         raise ValueError('Fast-pyrolysis scenario temperature must be 400-600 C')
     if technology == 'htc' and (c.temperature_k >= 647.096 or c.pressure_pa < 1e6):
         raise ValueError('HTC requires subcritical hot compressed water')
-    if is_htg and (c.temperature_k <= 647.096 or c.pressure_pa <= 22.064e6):
-        raise ValueError('HTG factories represent supercritical water service')
     f = Feedstock.from_name(feedstock,characterization=characterization) if isinstance(feedstock,str) else feedstock
     if not isinstance(f,Feedstock):
         raise TypeError('feedstock must be a named feed or Feedstock')
@@ -261,7 +260,12 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
     received = stream('received')
     # https://biosteam.readthedocs.io/en/latest/API/units/tank.html : native
     # V=Q*tau/fill sizing. 8 h receiving storage and 80% fill are site scenarios.
-    unit(bst.StorageTank,'receiving',feed,received,tau=8.,V_wf=.8,vessel_material='Stainless steel')
+    from ._transport import create_feedstock_transport,physical_feeds
+    hauled = stream('transported_feedstock')
+    haul_surrogate = stream('feedstock_trans_surrogate')
+    units.append(create_feedstock_transport(tag+'_feedstock_transport',feed,e,
+        out=hauled,surrogate=haul_surrogate))
+    unit(bst.StorageTank,'receiving',hauled,received,tau=8.,V_wf=.8,vessel_material='Stainless steel')
     makeup = stream('makeup_water',units='kg/hr',Water=0.)
     h = e.operating_days*24
     outlets = []
@@ -322,53 +326,28 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
         heated = stream('heated_slurry')
         unit(WaterHX,'trim_heater',preheated,heated,T=c.temperature_k,rigorous=False,
              furnace_pressure=c.pressure_pa/6894.757293)
-        if is_htg:
-            desalted,brine = stream('desalted_slurry'),stream('salt_brine')
-            unit(SaltSeparator,'salt_separator',heated,(desalted,brine),config=c)
-            reactor_feed = desalted
-            outlets.append(brine)
-        else:
-            reactor_feed = heated
+        reactor_feed = heated
         reactor = unit(Conversion,'conversion_reactor',reactor_feed,hot,
             technology=mode,config=c,composition=composition,products=products)
         cooled = stream('cooled_effluent')
         unit(WaterHX,'effluent_cooler',recovered,cooled,T=313.15,rigorous=False)
         depressurized = stream('depressurized_effluent')
-        unit(bst.IsenthalpicValve,'letdown',cooled,depressurized,P=c.separation_pressure_pa if is_htg else 101325.,vle=False)
+        unit(bst.IsenthalpicValve,'letdown',cooled,depressurized,P=101325.,vle=False)
         gas,liquid = stream('raw_gas',phase='g'),stream('process_water')
         unit(GasLiquidSeparator,'gas_liquid_separator',depressurized,(gas,liquid),
-            T=313.15,P=c.separation_pressure_pa if is_htg else 101325.,Q=0.)
-        if is_htg:
-            route = technology[4:]
-            target = 'CH4' if route == 'methane' else 'H2'
-            purified,tail = stream('purified_gas',phase='g'),stream('tail_gas',phase='g')
-            unit(ProductSeparator,'purification',gas,(purified,tail),target=target,config=c,route=route)
-            final = stream(route,phase='g')
-            if c.product_pressure_pa > c.separation_pressure_pa:
-                compressor_cls = BundledCompressor if route == 'methane' else MinimumReciprocatingCompressor
-                # https://biosteam.readthedocs.io/en/latest/_modules/biosteam/units/compressor.html
-                # Reciprocating/electric drive avoids an implicit steam turbine;
-                # eta=.75 is a common scenario, not a vendor hydrogen guarantee.
-                unit(compressor_cls,'product_compressor',purified,final,P=c.product_pressure_pa,
-                    eta=.75,compressor_type='Reciprocating',driver='Electric motor',material='Stainless steel')
-            else:
-                unit(bst.IsenthalpicValve,'product_letdown',purified,final,P=c.product_pressure_pa,vle=False)
-            gas = tail
-            outlets.extend((liquid,final))
-            product_names.append(route)
-        else:
-            cake,water = stream('hydrochar_cake'),stream('wastewater')
-            unit(BoundedCentrifuge,'hydrochar_dewatering',liquid,(cake,water),
-                split={'HydrocharMatrix':c.solids_capture,'Ash':c.solids_capture},
-                solids=('HydrocharMatrix','Ash'),moisture_content=c.cake_moisture,
-                strict_moisture_content=True)
-            final,drygas,dryemissions = stream('hydrochar'),stream('dryer_exhaust',phase='g'),stream('dryer_emissions',phase='g')
-            air,ng = stream('dryer_air',phase='g'),stream('dryer_natural_gas',phase='g')
-            unit(bst.DrumDryer,'hydrochar_drying',(cake,air,ng),(final,drygas,dryemissions),split=0.,
-                moisture_content=c.product_moisture,utility_agent='Steam',P=101325.,
-                gas_composition=(('N2',.79),('O2',.21)))
-            outlets.extend((water,final,drygas,dryemissions))
-            product_names.append('hydrochar')
+            T=313.15,P=101325.,Q=0.)
+        cake,water = stream('hydrochar_cake'),stream('wastewater')
+        unit(BoundedCentrifuge,'hydrochar_dewatering',liquid,(cake,water),
+            split={'HydrocharMatrix':c.solids_capture,'Ash':c.solids_capture},
+            solids=('HydrocharMatrix','Ash'),moisture_content=c.cake_moisture,
+            strict_moisture_content=True)
+        final,drygas,dryemissions = stream('hydrochar'),stream('dryer_exhaust',phase='g'),stream('dryer_emissions',phase='g')
+        air,ng = stream('dryer_air',phase='g'),stream('dryer_natural_gas',phase='g')
+        unit(bst.DrumDryer,'hydrochar_drying',(cake,air,ng),(final,drygas,dryemissions),split=0.,
+            moisture_content=c.product_moisture,utility_agent='Steam',P=101325.,
+            gas_composition=(('N2',.79),('O2',.21)))
+        outlets.extend((water,final,drygas,dryemissions))
+        product_names.append('hydrochar')
     stack,air,ng = stream('stack_gas',phase='g'),stream('oxidizer_air',phase='g'),stream('oxidizer_natural_gas',phase='g')
     unit(OffgasOxidizer,'offgas_oxidizer',(gas,air,ng),stack,duty_per_kg=0.)
     outlets.append(stack)
@@ -382,7 +361,7 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
             system.simulate()
         finally:
             bst.CE = old_ce
-    feeds = tuple(system.feeds)
+    feeds = physical_feeds(system)
     boundary_outs = tuple(system.products)
     mass_in = sum(float(s.F_mass) for s in feeds)
     mass_out = sum(float(s.F_mass) for s in boundary_outs)
@@ -416,7 +395,7 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
     unknown_markets = set(markets)-set(product_names)
     if unknown_markets:
         raise ValueError(f'Unknown product markets: {sorted(unknown_markets)}')
-    target = 'CH4' if technology == 'htg_methane' else 'H2' if technology == 'htg_hydrogen' else None
+    target = None
     market_results = {k:_market(streams[k],markets.get(k),h,target,c.cost_year) for k in product_names}
     for k,market in markets.items():
         settings = asdict(market) if isinstance(market,ProductMarket) else market
@@ -424,7 +403,7 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
             market_results[k].update(status='QUALITY_REJECTED',revenue_usd_year=0.,marketed_kg_year=0.)
             market_results[k].setdefault('failures',[]).append('feed sulfur uncharacterized')
     # Charged residual outlets include unmarketed solids/oil; gases are oxidized.
-    liquid_names = ('centrate','wastewater') if mode != 'htg' else ('process_water','salt_brine')
+    liquid_names = ('centrate','wastewater')
     liquid_mass = sum(float(streams[k].F_mass) for k in liquid_names if k in streams)
     unmarketed = {k:max(float(streams[k].F_mass)-market_results[k]['marketed_kg_year']/h,0.) for k in product_names}
     liquid_mass += sum(v for k,v in unmarketed.items() if k == 'bio_oil')
@@ -451,10 +430,6 @@ def create_system(technology, capacity_tpd, *, feedstock='food', config=None,
     else:
         gaps.append('Pyrolyzer cost year is adopted as 2007 from ORNL attribution; source planning appendix contains a different projected year. Six-tenths scaling is an assumption.')
         gaps.append('Hot cyclone uses specified capture and a throughput cost anchor; particle-size/velocity design, feeder/grinder and solids conveyance require site-specific engineering.')
-    if is_htg:
-        gaps.extend(['High-pressure hydrocyclone is a solids-removal cost proxy, not a validated salt-precipitation design.',
-            'Catalyst/sulfur-guard inventory, replacement and upstream catalyst protection require a waste-specific design; gas impurity splits are specifications.',
-            'Purification recoveries/purity are specified; equipment correlations do not prove gas-grid or fuel-cell qualification.'])
     if not c.ultimate_daf:
         gaps.append('Feed sulfur is uncharacterized by the shared biochemical surrogates, not established absent. Supply measured CHONS ultimate_daf to model sulfur.')
     gaps.extend(native_warnings)

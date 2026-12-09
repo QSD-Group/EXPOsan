@@ -22,5 +22,8 @@ def analyze(result, *, native_system=None, return_tea=False):
     data,tea = ThermalResult.tea(result,native_system=native_system,return_tea=True)
     data.update(validation=review,scenario=result.config.scenario,
         comparison_ready=review['comparison_ready'],labor_basis=result.design['labor_basis'],
-        operating_price_audit=result.design['operating_price_audit'])
+        operating_price_audit=result.design['operating_price_audit'],
+        RIN_policy=result.design['RIN_policy'],
+        taxable_policy_revenue_usd_year=sum(
+            result.revenues.get(key, 0.) for key in ('RIN_D3_gasoline', 'RIN_D7_diesel')))
     return (data,tea) if return_tea else data

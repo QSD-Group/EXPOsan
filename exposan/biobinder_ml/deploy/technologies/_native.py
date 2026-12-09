@@ -61,6 +61,16 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
                                      units='kg/hr', **composition)
     ins = [s for k,s in streams.items() if k in input_names]
     outs = [s for k,s in streams.items() if k not in input_names]
+    from ._transport import create_feedstock_transport
+    feed = streams['feedstock']
+    feed.price = result.economics.feedstock_price_usd_t/1000
+    transport = create_feedstock_transport(tag+'_feedstock_transport',feed,result.economics)
+    received = transport.outs[0]
+    ins[ins.index(feed)] = received
+    for name,key in (('rng','rng'),('digestate_product','digestate'),('compost_product','compost')):
+        s = streams.get(name)
+        if s is not None and s.F_mass:
+            s.price = result.revenues.get(key,0.)/(s.F_mass*result.hours)
 
     class EmpiricalProcess(qs.SanUnit):
         _N_ins = len(ins)
@@ -71,7 +81,7 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
             # A fixed-composition design must be rebuilt when its inlet changes.
             # Do not overwrite inlet edits and silently simulate another case.
             for stream in self.ins:
-                name = stream.ID[len(tag)+1:]
+                name = 'feedstock' if stream is received else stream.ID[len(tag)+1:]
                 for chemical in chemicals.IDs:
                     if abs(stream.imass[chemical]-maps[name].get(chemical,0.))>1e-7:
                         raise ValueError('Changed inlet: rebuild the composition-dependent alternative system')
@@ -121,7 +131,7 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
                 utility.reverse()
 
     unit = EmpiricalProcess(tag+'_process', ins=ins, outs=outs, thermo=thermo,init_with='SanStream')
-    system = bst.System(tag, path=(unit,))
+    system = bst.System(tag, path=(transport,unit))
     system.operating_hours = result.hours
     system.simulate()
     expected = sum(item['installed_usd'] for item in result.equipment)
@@ -129,6 +139,9 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
         raise ValueError('Native installed costs do not reconcile with the source correlations')
     if abs(unit.mass_balance_error())>max(1e-6,unit.F_mass_in*1e-8):
         raise ValueError('Alternative native boundary fails total mass closure')
+    streams['transported_feedstock'] = received
+    streams['feedstock_trans_surrogate'] = transport.ins[1]
+    result.design['feedstock_transport'] = transport.feedstock_transport_basis
     indicator = qs.ImpactIndicator(tag+'_GWP', unit='kg CO2-eq')
     lca = qs.LCA(system, lifetime=result.economics.lifetime, indicators=(indicator,),
                  uptime_ratio=result.economics.operating_days/365, simulate_system=False)

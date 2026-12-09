@@ -13,6 +13,7 @@ results/
 !exposan/biobinder_ml/results/rf_yield_model.joblib
 analyses/results/
 
+
 # ============================================================================
 # Local archives (not part of the public module)
 # ============================================================================
@@ -52,7 +53,7 @@ deploy/**/.mypy_cache/
 deploy/**/.ruff_cache/
 deploy/**/.cache/
 deploy/**/*.py[cod]
-
+deploy/external
 # Module-wide exclusions must follow the deploy source exceptions above.
 *.md
 .vscode/
@@ -67,3 +68,8 @@ __pycache__/
 .hypothesis/
 .tox/
 .nox/
+
+# Nested ignore files and analysis workspaces.
+**/.gitignore
+!/.gitignore
+tmp/

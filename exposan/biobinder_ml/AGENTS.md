@@ -38,3 +38,9 @@ and the required project/license header.
 Use `exposan.biobinder_ml._distill_utils_flex` as the single shared adaptive
 distillation helper. Import it by its full package path so systems and reporting
 share the same trial registry. Do not add helper copies in deploy or systems.
+
+Run requested analyses in a Git-ignored `tmp/` directory within the relevant
+module. Keep analysis-specific scripts, intermediate files, logs, and generated
+analysis outputs there. Save final deliverables elsewhere only when an explicit
+destination is specified. Keep reusable implementation code in its normal
+source location.

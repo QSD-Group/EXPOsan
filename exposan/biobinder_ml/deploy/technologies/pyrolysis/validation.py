@@ -12,6 +12,7 @@ for license details.
 """System material, equipment, product and utility reviews before TEA use."""
 import math
 import numpy as np
+from .._transport import physical_feeds,physical_inputs
 from .units import elements, net_h
 from .._thermal_chemistry import ATOMIC, ELEMENTS
 from .process_settings import HYDROCRACKING_H2_REPORT_TARGET
@@ -83,7 +84,7 @@ def review_molecules(result):
 def review_system(result):
     """Return observed residuals; never infer experimental validation from closure."""
     system,streams = result.native_system,result.native_streams
-    inputs,outputs = tuple(system.feeds),tuple(system.products)
+    inputs,outputs = physical_feeds(system),tuple(system.products)
     mass_in = sum(s.F_mass for s in inputs)
     mass_out = sum(s.F_mass for s in outputs)
     incoming = sum((elements(s) for s in inputs),np.zeros(5))*ATOMIC
@@ -106,10 +107,10 @@ def review_system(result):
     if abs(ash)>tolerance: failures.append('boundary ash')
     negatives = [s.ID for s in system.streams if np.min(s.mol.to_array()) < -1e-8]
     if negatives: failures.append('negative streams')
-    unit_residuals = {u.ID:float(sum(s.F_mass for s in u.outs)-sum(s.F_mass for s in u.ins)) for u in system.units}
+    unit_residuals = {u.ID:float(sum(s.F_mass for s in u.outs)-sum(s.F_mass for s in physical_inputs(u))) for u in system.units}
     if any(abs(v)>tolerance for v in unit_residuals.values()): failures.append('unit total mass')
     unit_elements = {u.ID:(sum((elements(s) for s in u.outs),np.zeros(5))-
-                          sum((elements(s) for s in u.ins),np.zeros(5)))*ATOMIC for u in system.units}
+                          sum((elements(s) for s in physical_inputs(u)),np.zeros(5)))*ATOMIC for u in system.units}
     if any(np.max(np.abs(v))>tolerance for v in unit_elements.values()): failures.append('unit CHONS')
     equipment_sum = sum(r['installed_usd'] for r in result.equipment)
     if abs(equipment_sum-system.installed_equipment_cost)>max(1e-5,equipment_sum*1e-9): failures.append('capital reconciliation')
