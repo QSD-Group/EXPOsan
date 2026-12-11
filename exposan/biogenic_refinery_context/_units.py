@@ -752,6 +752,7 @@ class BiogenicRefineryHHXdryer(SanUnit):
                 )  # kJ/hr
         else:
             self.Q_drying_dewatered = 0
+        self.Q_drying_dewatered_norm = self.Q_drying_dewatered / m_dried_sludge  # kJ/kg-db or MJ/ton
 
         # Recalculate mass and volumetric flow of the dried feedstock passed to the carbonizer
         

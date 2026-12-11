@@ -63,6 +63,8 @@ from . import (
     biosolids_HHV,
     drying_GHG_per_kg,
     net_GWP_per_kg,
+    drying_requirement_dewatered,
+    energy_conversion_efficiency_dewatered,
 )
 
 __all__ = ('create_model', 'run_uncertainty',)
@@ -97,6 +99,8 @@ def add_metrics(model):
         Metric('Drying GHG (dewatered)', lambda: drying_GHG_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
         Metric('Net GWP (as reported)', lambda: net_GWP_per_kg(model), 'kg CO2-eq/kg dry solids'),
         Metric('Net GWP (dewatered)', lambda: net_GWP_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
+        Metric('Drying requirement (dewatered)', lambda: drying_requirement_dewatered(model), 'GJ/ton biosolids'),
+        Metric('Energy Conversion Efficiency (dewatered)', lambda: energy_conversion_efficiency_dewatered(model), '-'),
     ]
     model.metrics = metrics
 
