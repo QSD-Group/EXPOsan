@@ -113,7 +113,7 @@ def drying_cost(model):
 def energy_conversion_efficiency(model):
     system = model.system
     return system.flowsheet.unit.A4.ECE             #ECE, ratio (drying demand / energy available)
-# Figure 5 values for the dewatered scenario (feed capped at 25% solids before drying)
+# Figure 5 values for the dewatered scenario (feed dewatered to 20-30% solids before drying)
 def drying_requirement_dewatered(model):
     return model.system.flowsheet.unit.A8.Q_drying_dewatered_norm/1000  # GJ/dry ton biosolids
 def energy_conversion_efficiency_dewatered(model):

@@ -740,8 +740,8 @@ class BiogenicRefineryHHXdryer(SanUnit):
 
         self.Q_drying_norm = self.Q_drying / (m_dried_sludge) #kJ/kg-biosolids-db or MJ/ton
 
-        # Drying demand if the feed is first mechanically dewatered to at least
-        # 25% solids (MC <= dewatered_MC_max). Used only for the net carbon
+        # Drying demand if the feed is first mechanically dewatered to 20-30%
+        # solids (MC <= dewatered_MC_max, uniform 0.70-0.80). Used only for the net carbon
         # footprint "with dewatering" scenario; Figure 5 keeps the ECHO-reported
         # moisture above. Dewatering energy itself is not included.
         H2O_dw = min(m_H2O_wet_sludge, self.dewatered_MC_max / (1 - self.dewatered_MC_max) * m_dried_sludge)  # kg/hr
