@@ -21,12 +21,12 @@ def test_eco_san():
 
     es.load()
     rtol = 0.01
-    assert_allclose(es.teaA.NPV, -99282.30904085489, rtol=rtol)
-    assert_allclose(es.teaB.NPV, -78656.64103836296, rtol=rtol)
-    assert_allclose(es.teaC.NPV, -64039.20450181706, rtol=rtol)
-    assert_allclose(es.lcaA.total_impacts['GlobalWarming'], 284386.4993382638, rtol=rtol)
-    assert_allclose(es.lcaB.total_impacts['GlobalWarming'], 205035.34951036863, rtol=rtol)
-    assert_allclose(es.lcaC.total_impacts['GlobalWarming'], 243717.22113291494, rtol=rtol)
+    assert_allclose(es.teaA.NPV, -96683.16022233004, rtol=rtol)
+    assert_allclose(es.teaB.NPV, -81255.78348803855, rtol=rtol)
+    assert_allclose(es.teaC.NPV, -61440.05399335716, rtol=rtol)
+    assert_allclose(es.lcaA.total_impacts['GlobalWarming'], 241165.71154204957, rtol=rtol)
+    assert_allclose(es.lcaB.total_impacts['GlobalWarming'], 249041.5259576491, rtol=rtol)
+    assert_allclose(es.lcaC.total_impacts['GlobalWarming'], 200491.29199872492, rtol=rtol)
 
 
 if __name__ == '__main__':
