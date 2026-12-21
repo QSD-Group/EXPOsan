@@ -17,6 +17,7 @@ import json,math
 import numpy as np
 from scipy.optimize import brentq
 from .._common import Feedstock,Economics
+from .._capacity import comparison_schedule, dry_short_tpd_to_kg_h, resolve_uptime_ratio, SHORT_TON_KG
 from .system import create_system,local_cost_settings
 from .process_settings import HTGConfig
 from ..pyrolysis.process_settings import existing_feed_price
@@ -30,9 +31,14 @@ def clean(value):
     return value
 
 
-def mixed_basis(dry_short_tons_day=110.,capacity_uptime_ratio=.9):
-    """Resolve the comparison recipe, single capacity correction and gate fee."""
+def mixed_basis(dry_short_tons_day=110.,capacity_uptime_ratio=None,*,uptime_ratio=None):
+    """Resolve the comparison recipe, online nameplate feed and annual schedule."""
     config=json.loads((Path(__file__).parents[2]/'comparison_lhs_config.json').read_text())
+    selected_uptime=resolve_uptime_ratio(uptime_ratio,capacity_uptime_ratio)
+    if selected_uptime is not None:
+        config.pop('capacity_uptime_ratio',None)
+        config['uptime_ratio']=selected_uptime
+    schedule=comparison_schedule(config)
     recipe=config['recipe_wet_mass']
     composition={};fibers={};price=0.
     for name,weight in recipe.items():
@@ -45,21 +51,24 @@ def mixed_basis(dry_short_tons_day=110.,capacity_uptime_ratio=.9):
     feed=Feedstock(name='+'.join(f'{k}:{v:g}' for k,v in recipe.items()),
         total_solids=ts,vs_fraction=1-composition['Ash']/ts,composition=composition,
         carbohydrate_fractions=fibers)
-    dry_kg_h=dry_short_tons_day*907.185/(24*capacity_uptime_ratio)
+    dry_kg_h=dry_short_tpd_to_kg_h(dry_short_tons_day)
     wet_tpd=dry_kg_h/ts*24/1000
     transport=config.get('feedstock_transport',{})
     from .._transport import DEFAULT_DISTANCE_KM,DEFAULT_RATE_USD_DRY_T_KM
-    economics=Economics.from_htl(feedstock_price_usd_t=price,
+    economics=Economics.from_htl(feedstock_price_usd_t=price,operating_days=schedule['operating_days'],
         feedstock_transport_distance_km=transport.get('distance_km',DEFAULT_DISTANCE_KM),
         feedstock_transport_usd_dry_t_km=transport.get('usd_dry_t_km',DEFAULT_RATE_USD_DRY_T_KM))
     if config.get('electricity_price_usd_kwh') is not None:
         p=config['electricity_price_usd_kwh']
         economics=replace(economics,electricity_buy_usd_kwh=p,electricity_sell_usd_kwh=p)
     basis=dict(recipe_wet_mass=recipe,dry_short_tons_day=dry_short_tons_day,
-        capacity_uptime_ratio=capacity_uptime_ratio,dry_kg_h=dry_kg_h,
+        capacity_uptime_ratio=schedule['uptime_ratio'],uptime_ratio=schedule['uptime_ratio'],dry_kg_h=dry_kg_h,
         wet_metric_tpd_operating=wet_tpd,operating_days=economics.operating_days,
+        operating_hours=schedule['operating_hours'],
+        annual_dry_short_tons=dry_kg_h*schedule['operating_hours']/SHORT_TON_KG,
+        annual_dry_metric_tonnes=dry_kg_h*schedule['operating_hours']/1000,
         feedstock_price_usd_wet_metric_tonne=price,
-        hourly_conversion='dry short tons/day * 907.185 / (24 * 0.9); no second correction')
+        hourly_conversion='nameplate dry short tons/day * 907.18474 / 24; uptime changes annual hours only')
     return feed,economics,basis,config
 
 
@@ -157,13 +166,13 @@ def write_report(records,directory):
     (directory/'baseline_report.html').write_text('\n'.join(pieces),encoding='utf8')
 
 
-def run_baselines(output_directory,*,routes=('methane','hydrogen'),dry_short_tons_day=110.,capacity_uptime_ratio=.9):
+def run_baselines(output_directory,*,routes=('methane','hydrogen'),dry_short_tons_day=110.,capacity_uptime_ratio=None,uptime_ratio=None):
     directory=Path(output_directory).resolve()
     # Analysis outputs must remain in a module tmp directory.
     tmp=(Path(__file__).parent/'tmp').resolve()
     if not directory.is_relative_to(tmp):raise ValueError('HTG analysis outputs must be inside htg/tmp/')
     directory.mkdir(parents=True,exist_ok=True)
-    feed,economics,basis,comparison=mixed_basis(dry_short_tons_day,capacity_uptime_ratio)
+    feed,economics,basis,comparison=mixed_basis(dry_short_tons_day,capacity_uptime_ratio,uptime_ratio=uptime_ratio)
     records=[];benchmark=None
     for route in routes:
         settings=comparison.get('htg_'+route,{})

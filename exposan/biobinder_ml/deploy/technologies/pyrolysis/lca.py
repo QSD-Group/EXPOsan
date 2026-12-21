@@ -37,7 +37,7 @@ def create_lca(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
             item = qs.ImpactItem(tag+'_'+key,functional_unit=unit,**{indicator.ID:factors[key]})
             others.append((item,value*result.economics.lifetime))
     lca = qs.LCA(result.native_system,lifetime=result.economics.lifetime,
-        indicators=(indicator,),uptime_ratio=result.economics.operating_days/365,
+        indicators=(indicator,),uptime_ratio=result.native_system.operating_hours/(365*24),
         simulate_system=False)
     for item,quantity in others:
         lca.add_other_item(item,quantity)

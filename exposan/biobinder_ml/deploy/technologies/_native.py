@@ -144,7 +144,7 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
     result.design['feedstock_transport'] = transport.feedstock_transport_basis
     indicator = qs.ImpactIndicator(tag+'_GWP', unit='kg CO2-eq')
     lca = qs.LCA(system, lifetime=result.economics.lifetime, indicators=(indicator,),
-                 uptime_ratio=result.economics.operating_days/365, simulate_system=False)
+                 uptime_ratio=system.operating_hours/(365*24), simulate_system=False)
     # Explicit inventory items retain diesel, disposal, water and signed exports,
     # alongside utilities, without automatically adding a second utility impact.
     quantities = dict(result.inventory_annual)

@@ -201,7 +201,7 @@ class ThermalResult(Result):
         tag = ID or self.native_system.ID
         indicator = qs.ImpactIndicator(tag+'_GWP',unit='kg CO2-eq')
         lca = qs.LCA(self.native_system,lifetime=self.economics.lifetime,indicators=(indicator,),
-            uptime_ratio=self.economics.operating_days/365,simulate_system=False)
+            uptime_ratio=self.native_system.operating_hours/(365*24),simulate_system=False)
         quantities = dict(self.inventory_annual,avoided_disposal_t=-self.annual_tonnes)
         cf = dict(factors,avoided_disposal_t=avoided_disposal_kg_co2e_t)
         for key,value in quantities.items():

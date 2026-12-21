@@ -33,7 +33,6 @@ from exposan.biobinder_ml import (
     _units as u,
     BiobinderTEA,
     cutoff_fracs_from_feed,
-    central_dry_flowrate as default_central,
     data_path,
     find_Lr_Hr,
     # feedstock_composition,
@@ -42,7 +41,6 @@ from exposan.biobinder_ml import (
     price_dct,
     results_path,
     tea_kwargs,
-    uptime_ratio,
     limit_internal_hx,
     configure_utilities,
     set_eff_hx_temperature,
@@ -59,6 +57,8 @@ from joblib import load
 from exposan.biobinder_ml._distill_utils_flex import add_runtime_LHK_LrHr_spec
 from exposan.biobinder_ml.deploy.technologies._transport import (
     DEFAULT_DISTANCE_KM, DEFAULT_RATE_USD_DRY_T_KM)
+from exposan.biobinder_ml.deploy.technologies._capacity import (
+    DEFAULT_DRY_SHORT_TPD, DEFAULT_OPERATING_DAYS, dry_short_tpd_to_kg_h)
 import os
 DISTILLATION_POLICY = "min_purchase_cost"
 
@@ -154,7 +154,7 @@ def create_system(
     print(f"Received flowsheet: {flowsheet}")
     
     if central_dry_flowrate is None:        
-        central_dry_flowrate = default_central
+        central_dry_flowrate = dry_short_tpd_to_kg_h(DEFAULT_DRY_SHORT_TPD)
     if pilot_dry_flowrate is None:
         pilot_dry_flowrate = default_pilot
     
@@ -885,10 +885,13 @@ def create_system(
         ProcessWaterScaler._run()
         PWC._run()
 
+    binder_tea_kwargs = dict(tea_kwargs)
+    binder_tea_kwargs.update(tea_overrides or {})
+    binder_tea_kwargs.setdefault('operating_days',DEFAULT_OPERATING_DAYS)
     sys = qs.System.from_units(
         'sys',
     units=list(flowsheet.unit),
-    operating_hours=365 * 24 * uptime_ratio,
+    operating_hours=24 * binder_tea_kwargs['operating_days'],
       )
 
     for unit in sys.units: unit.include_construction = False
@@ -922,8 +925,6 @@ def create_system(
     qs.PowerUtility.price = EC_config.get('electricity_price', price_dct['electricity']) if EC_config else price_dct['electricity']
     electricity_GHG = EC_config.get('electricity_GHG', gwp_dict['electricity']) if EC_config else gwp_dict['electricity']
 
-    binder_tea_kwargs = dict(tea_kwargs)
-    binder_tea_kwargs.update(tea_overrides or {})
     tea = create_tea(sys, cls=BiobinderTEA, **binder_tea_kwargs)
     land_factor = 115000/24 #115000 gal/day, PNNL 32731
     tea.land = lambda: 90000+(tea.system.flowsheet.unit.BiocrudeScaler.outs[0].F_vol*264.172)/land_factor*4.692*1e6 # 6% of 78.2M$, PNNL 32731

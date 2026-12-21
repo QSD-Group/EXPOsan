@@ -18,7 +18,7 @@ def create_lca(result,factors,*,ID=None,avoided_disposal_kg_co2e_t=0.):
     tag=ID or result.native_system.ID
     indicator=qs.ImpactIndicator(tag+'_GWP',unit='kg CO2-eq')
     lca=qs.LCA(result.native_system,lifetime=result.economics.lifetime,
-        indicators=(indicator,),uptime_ratio=result.economics.operating_days/365,simulate_system=False)
+        indicators=(indicator,),uptime_ratio=result.native_system.operating_hours/(365*24),simulate_system=False)
     for key,value in result.inventory_annual.items():
         if not value:continue
         unit='kWh' if key.endswith('_kwh') else 'MJ' if key.endswith('_mj') else 'm2' if key.endswith('_m2') else 'kg'

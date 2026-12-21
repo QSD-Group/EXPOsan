@@ -52,7 +52,7 @@ def recovered_heat(unit, q):
 @cost('Peripheral drum area', CE=525.4, ub=7854., BM=2.06,
       S=1235.35, units='m2', n=.6, cost=.52*2268000, kW=938.866)
 class FeedDryer(bst.Unit):
-    """Drum-dryer correlation and native water properties; no fictitious water."""
+    """Drum-dryer correlation and native water properties"""
     _N_ins = 1
     _N_outs = 2
     _units = {'Peripheral drum area':'m2'}

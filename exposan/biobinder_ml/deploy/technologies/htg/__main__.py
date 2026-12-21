@@ -26,17 +26,20 @@ os.environ.setdefault('MPLCONFIGDIR',str(folder/'tmp/mpl'))
 def main():
     import argparse
     from technologies.htg.reporting import run_baselines,run_perturbations
+    from technologies._capacity import DEFAULT_UPTIME_RATIO
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--route',choices=('methane','hydrogen','both'),default='both')
     parser.add_argument('--output-directory',type=Path,default=folder/'tmp/baselines')
     parser.add_argument('--dry-short-tons-day',type=float,default=110.)
-    parser.add_argument('--capacity-uptime-ratio',type=float,default=.9)
+    parser.add_argument('--uptime-ratio','--capacity-uptime-ratio',dest='uptime_ratio',type=float,default=None,
+        help='Annual online fraction; defaults to the comparison schedule (330/365), without resizing nameplate feed')
     parser.add_argument('--perturbations',action='store_true',help='Run lipid +10% and protein +10% after the common baselines')
     args=parser.parse_args()
-    if args.perturbations and (args.route!='both' or args.dry_short_tons_day!=110. or args.capacity_uptime_ratio!=.9):
-        parser.error('--perturbations uses both common 110 dry short ton/day baselines at 0.9')
+    if args.perturbations and (args.route!='both' or args.dry_short_tons_day!=110. or
+                              args.uptime_ratio not in (None,DEFAULT_UPTIME_RATIO)):
+        parser.error('--perturbations uses both common 110 dry short ton/day nameplate baselines at 330/365 uptime')
     run_baselines(args.output_directory,routes=('methane','hydrogen') if args.route=='both' else (args.route,),
-        dry_short_tons_day=args.dry_short_tons_day,capacity_uptime_ratio=args.capacity_uptime_ratio)
+        dry_short_tons_day=args.dry_short_tons_day,uptime_ratio=args.uptime_ratio)
     if args.perturbations:
         run_perturbations(folder/'tmp/perturbations',baseline_directory=args.output_directory)
 

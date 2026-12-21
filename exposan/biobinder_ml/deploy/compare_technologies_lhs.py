@@ -27,7 +27,7 @@ import importlib.util
 import inspect
 from itertools import combinations
 import json
-from math import isfinite
+from math import isclose,isfinite
 import multiprocessing
 import os
 from pathlib import Path
@@ -100,6 +100,10 @@ def recovery_tools():
     return load_file(DEPLOY/'technologies/__init__.py','_deployment_recovery_technologies')
 
 
+def capacity_tools():
+    return load_file(DEPLOY/'technologies/_capacity.py','_comparison_capacity_basis')
+
+
 def clean(value):
     """Strict JSON: nonfinite quantities are missing, never JSON NaN."""
     if isinstance(value,dict):
@@ -156,11 +160,14 @@ def product_stream_observations(streams):
 
 def fingerprint(config):
     basis = {k:v for k,v in config.items() if k not in ('workers','python_paths')}
+    basis['_capacity_convention'] = 'nameplate_online_v1'
     return hashlib.sha256(json.dumps(basis,sort_keys=True).encode()).hexdigest()
 
 
 def capacity_basis(config,composition):
-    """Translate legacy dry short tons/day to operating kg/h and wet metric t/day."""
+    """Resolve online nameplate flow and annual throughput on one schedule."""
+    tools = capacity_tools()
+    schedule = tools.comparison_schedule(config)
     water = composition['Water']
     if not 0<=water<1:
         raise ValueError('Capacity conversion requires water fraction in [0,1)')
@@ -168,22 +175,37 @@ def capacity_basis(config,composition):
         if 'capacity_tpd' in config:
             raise ValueError('Specify capacity_dry_tpd or legacy wet capacity_tpd, not both')
         value = config['capacity_dry_tpd']
-        uptime = config.get('capacity_uptime_ratio',.9)
-        if not isfinite(value) or value<=0 or not isfinite(uptime) or not 0<uptime<=1:
-            raise ValueError('Dry capacity must be positive; capacity_uptime_ratio must be in (0,1]')
-        # Match exposan.saf._process_settings: short tons * 907.185 / (24 * uptime).
-        dry_kg_h = value*907.185/(24*uptime)
-        basis = 'legacy dry US short tons/day; hourly feed divided by capacity_uptime_ratio'
+        dry_kg_h = tools.dry_short_tpd_to_kg_h(value)
+        basis = 'nameplate dry US short tons per operating day; uptime changes annual hours only'
     else:
         value = config.get('capacity_tpd')
         if value is None or not isfinite(value) or value<=0:
             raise ValueError('Specify positive capacity_dry_tpd')
         dry_kg_h = value*1000/24*(1-water)
-        uptime = None
         basis = 'backward-compatible wet metric tonnes per operating day'
-    return dict(input_basis=basis,input_value=value,capacity_uptime_ratio=uptime,
+    return dict(input_basis=basis,input_value=value,**schedule,
+        capacity_uptime_ratio=schedule['uptime_ratio'],
         dry_kg_h=dry_kg_h,dry_metric_tpd_operating=dry_kg_h*24/1000,
+        dry_short_tpd_operating=dry_kg_h*24/tools.SHORT_TON_KG,
+        annual_dry_short_tons=dry_kg_h*schedule['operating_hours']/tools.SHORT_TON_KG,
+        annual_dry_metric_tonnes=dry_kg_h*schedule['operating_hours']/1000,
         wet_metric_tpd_operating=dry_kg_h*24/1000/(1-water))
+
+
+def check_operating_basis(capacity,dry_kg_h,tea,lca):
+    """Check every route against the common feed and annual time basis."""
+    hours = tea.system.operating_hours
+    checks = ((dry_kg_h,capacity['dry_kg_h'],'online dry feed'),
+              (hours,capacity['operating_hours'],'operating hours'),
+              (tea.operating_days,capacity['operating_days'],'TEA operating days'),
+              (lca.uptime_ratio,hours/(365*24),'LCA uptime'))
+    for actual,expected,label in checks:
+        if not isclose(actual,expected,rel_tol=1e-7,abs_tol=1e-8):
+            raise ValueError(f'{label} differs from the common nameplate/uptime basis: {actual} != {expected}')
+    return dict(annual_dry_short_tons=dry_kg_h*hours/capacity_tools().SHORT_TON_KG,
+                annual_dry_metric_tonnes=dry_kg_h*hours/1000,
+                operating_days=tea.operating_days,operating_hours=hours,
+                uptime_ratio=lca.uptime_ratio)
 
 
 def validate(config):
@@ -213,7 +235,8 @@ def validate(config):
     tools = recovery_tools()
     for feed in recipe:
         tools.Feedstock.from_name(feed)
-    forbidden = {'feedstock','capacity_tpd','economics','characterization','config'}
+    forbidden = {'feedstock','capacity_tpd','dry_short_tpd','economics','characterization','config',
+                 'uptime_ratio','capacity_uptime_ratio'}
     finance_keys = {'target_cepci','electricity_buy_usd_kwh','electricity_sell_usd_kwh',
                    'lifetime','start_year','discount_rate','operating_days','income_tax',
                    'depreciation','construction_schedule','working_capital_fraction',
@@ -330,6 +353,7 @@ def shared_basis(config):
             finance.update(start_year=value[0],lifetime=value[1]-value[0])
         elif aliases.get(key,key) in finance:
             finance[aliases.get(key,key)] = value
+    finance['operating_days'] = capacity_tools().comparison_schedule(config)['operating_days']
     price = config.get('feedstock_price_usd_t')
     if price is None:
         price = sum(weight*module.feedprice_dct[name]*1000 for name,weight in config['recipe_wet_mass'].items())
@@ -420,6 +444,7 @@ def htl_case(config,sample):
         central_dry_flowrate=capacity['dry_kg_h'])
     overrides = dict(kwargs.pop('tea_overrides',{}))
     overrides.update(config.get('tea_overrides',{}))
+    overrides['operating_days'] = capacity['operating_days']
     kwargs['tea_overrides'] = overrides
     # Execution scheduling only: preserve the trained RF and its predictions.
     # A single model thread also avoids nested multiprocessing inside LHS jobs.
@@ -470,6 +495,7 @@ def htl_case(config,sample):
         if abs(float(feed.imass[key])/feed.F_mass-value)>1e-7:
             raise ValueError(f'HTL realized a different sampled {key} fraction')
     annual_tonnes = feed.F_mass*system.operating_hours/1000
+    operating_basis = check_operating_basis(capacity,feed.F_mass*(1-wet['Water']),tea,lca)
     irr,reason = native_irr(tea)
     annual_impacts = lca.get_total_impacts(annual=True)
     gwp = annual_impacts.get('GWP')
@@ -483,7 +509,7 @@ def htl_case(config,sample):
         GWP_kgCO2e_year=gwp,GWP_kgCO2e_t_wet=gwp/annual_tonnes if gwp is not None else None,
         LCA_status='native HTL boundary; review against alternatives',
         annual_impacts=annual_impacts,
-        operating_hours=system.operating_hours,
+        operating_hours=system.operating_hours,operating_basis=operating_basis,
         net_electricity_kw=float(system.power_utility.rate),
         product_kg_h={s.ID:float(s.F_mass) for s in system.products},
         product_prices_usd_kg={s.ID:float(s.price) for s in system.products},
@@ -572,6 +598,7 @@ def alternative_case(technology,config,sample,finance,feed_price):
         marketable_fraction=settings.get('marketable_fraction',1.))
     economic_kwargs = dict(finance)
     economic_kwargs.update(settings.get('economics',{}))
+    economic_kwargs['operating_days'] = capacity['operating_days']
     economic_kwargs['feedstock_price_usd_t'] = feed_price
     for name in ('feedstock_transport_distance_km','feedstock_transport_usd_dry_t_km'):
         if name in finance: economic_kwargs[name] = finance[name]
@@ -591,11 +618,23 @@ def alternative_case(technology,config,sample,finance,feed_price):
         result = tools.create_composting_system(wet_tpd,feedstock=feed,
                     config=tools.CompostConfig(**cfg),economics=economics,
                     bulking_composition=bulking,**kwargs)
+    elif technology=='htc' and settings.get('implementation','composition_resolved')=='composition_resolved':
+        from importlib import import_module
+        htc = import_module(tools.__name__+'.htc')
+        adapter = import_module(tools.__name__+'.htc.comparison')
+        result = adapter.create_comparison_system(wet_tpd,sample=sample,
+            recipe=config['recipe_wet_mass'],config=htc.HTCConfig(**cfg),economics=economics,
+            markets=settings.get('markets'),**kwargs)
     elif technology in THERMAL_TECHNOLOGIES:
         factories = dict(htc=tools.create_htc_system,fast_pyrolysis=tools.create_fast_pyrolysis_system,
                          htg_methane=tools.create_htg_system,htg_hydrogen=tools.create_htg_system)
         configs = dict(htc=tools.HTCConfig,fast_pyrolysis=tools.FastPyrolysisConfig,
                        htg_methane=tools.HTGConfig,htg_hydrogen=tools.HTGConfig)
+        if technology=='htc':
+            from importlib import import_module
+            archived_htc=import_module(tools.__name__+'.htc.legacy.elemental')
+            factories['htc']=archived_htc.create_system
+            configs['htc']=archived_htc.HTCConfig
         if technology.startswith('htg_'):
             route = technology.removeprefix('htg_')
             if cfg.get('route',route)!=route:
@@ -615,6 +654,9 @@ def alternative_case(technology,config,sample,finance,feed_price):
     if technology not in THERMAL_TECHNOLOGIES:
         native.simulate()
     analysis,tea = result.tea(native_system=native,return_tea=True)
+    lca.uptime_ratio = native.operating_hours/(365*24)
+    operating_basis = check_operating_basis(capacity,
+        result.capacity_tpd*1000/24*(1-wet['Water']),tea,lca)
     equipment_audit = (result.equipment if technology in THERMAL_TECHNOLOGIES else
         [item for unit in native.units for item in getattr(unit,'cost_basis_audit',[])])
     irr,reason = native_irr(tea)
@@ -623,6 +665,7 @@ def alternative_case(technology,config,sample,finance,feed_price):
         annual_opex_usd=analysis['annual_opex'],annual_revenue_usd=analysis['annual_revenue'],
         EBITDA_usd=analysis['EBITDA'],annual_feed_tonnes=result.annual_tonnes,
         realized_capacity_tpd=result.capacity_tpd,operating_hours=result.hours,capacity_basis=capacity,
+        operating_basis=operating_basis,
         land_area_acres=result.land_acres,land_area_ha=result.land_acres*0.40468564224,
         net_electricity_kw=float(native.power_utility.rate),
         product_kg_h={s.ID:float(s.F_mass) for s in native.products},

@@ -58,10 +58,13 @@ From an ignored htg/tmp working directory::
 The examples read the existing comparison recipe: 50% food, 25% sludge,
 25% manure by wet mass. The 110 dry US short ton/day hourly conversion is::
 
-    dry_kg_h = 110 * 907.185 / (24 * 0.9)
+    dry_kg_h = 110 * 907.18474 / 24
 
-Divide by the mixture dry fraction to obtain wet kg/h. The factory applies no
-second 0.9 correction. The TEA uses 330 days/year. Results are in tmp/baselines
+Divide by the mixture dry fraction to obtain wet kg/h. Uptime affects annual
+hours only. The comparison schedule is 330/365, so TEA uses 330 days/year and
+LCA uses the same 7,920 h/year. Annual dry feed is 36,300 US short tons. The
+``--uptime-ratio`` option changes annual time without resizing nameplate flow;
+``--capacity-uptime-ratio`` remains a command-line alias. Results are in tmp/baselines
 and tmp/perturbations: HTML tables, complete JSON inventories, equipment and
 stream records, and native BioSTEAM SVG process diagrams.
 

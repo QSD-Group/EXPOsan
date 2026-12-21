@@ -9,7 +9,7 @@
         "manure": 0.25
     },
     "capacity_dry_tpd": 110.0,
-    "capacity_uptime_ratio": 0.9,
+    "uptime_ratio": 0.9041095890410958,
     "workers": 8,
     "tea_overrides": {},
     "feedstock_price_usd_t": null,
@@ -148,7 +148,7 @@
         }
     },
     "notes": [
-        "Capacity is 110 dry US short tons/day using the legacy 907.185 kg/short-ton and 0.9 uptime hourly conversion. Wet rates are derived internally from sample moisture for all technologies; project operating days remain the shared TEA setting.",
+        "Nameplate capacity is 110 dry US short tons per operating day, using 907.18474 kg/short ton with no uptime adjustment to hourly feed. Common uptime is 330/365: TEA operates 330 days/year and LCA uses the same 7920 hours. Annual dry feed is 36300 short tons (32930.806062 metric tonnes). Wet rates follow sample moisture.",
         "Four LHS multipliers perturb each recipe component on its dry basis; dry fractions are normalized and moisture and wet blending weights stay fixed.",
         "Variation 0.1 means relative +/-10% before closure. Realized closed fractions need not remain inside the unnormalized bounds.",
         "Green feedstock is the explicit bulking proxy; PaCTEA uses lumped carbohydrates unless detailed fractions are provided.",
@@ -198,46 +198,16 @@
         "_comment_hydrochar_price_year": "PCEPI annual means from one FRED vintage accessed 2026-11-18:2020=104.66641666666666,2025=126.86575. Runtime year_factor=0.8250171276854995 applies once. https://fred.stlouisfed.org/data/PCEPI",
         "config": {
             "temperature_k": 493.15,
-            "pressure_pa": 3400000.0,
             "residence_time_h": 1.0,
             "slurry_solids": 0.2,
-            "dryer_moisture": 0.1,
             "cake_moisture": 0.5,
-            "product_moisture": 0.1,
+            "product_moisture": 0.08,
             "solids_capture": 0.99,
-            "gasification_conversion": 0.9,
-            "methanation_completion": 0.97,
-            "co_carbon_fraction": 0.02,
-            "gas_recovery": 0.9,
-            "impurity_recovery": 0.001,
-            "product_pressure_pa": 3000000.0,
-            "separation_pressure_pa": 2000000.0,
-            "salt_capture": 0.85,
-            "brine_water_per_kg_ash": 4.0,
             "working_volume_fraction": 0.75,
-            "max_vessel_m3": 100.0,
+            "max_vessel_m3": 50.0,
             "land_acres": 3.0,
             "cost_year": 2020,
-            "conversion_source": "",
-            "conversion_basis": "uncalibrated elemental-retention scenario",
-            "oil_latent_reference": "Guaiacol",
-            "ultimate_daf": {},
-            "oil_retention": {},
-            "char_retention": {
-                "C": 0.75,
-                "H": 0.55,
-                "O": 0.45,
-                "N": 0.65,
-                "S": 0.75
-            },
-            "aqueous_retention": {
-                "C": 0.2,
-                "H": 0.4,
-                "O": 0.5,
-                "N": 0.3,
-                "S": 0.2
-            },
-            "cost_overrides": {}
+            "kinetic_model": "wang"
         },
         "system_kwargs": {},
         "economics": {},
@@ -270,7 +240,9 @@
             }
         },
         "_comment_hydrochar_price_reference": "Nitidae/Enabel Biochar Market Study, June 2025, Section 5.1.5, PDF p. 23: physical biochar for low-value construction outlets has an estimated ceiling of 150 USD/t. This supports a comparable-material ceiling; it does not establish hydrochar transactions or the full 100-150 USD/t range. The 0.0039-0.0059 USD/MJ band, midpoint 0.0049 and transfer by actual whole-product HHV are explicit screening assumptions. https://www.nitidae.org/files/00f06c3a/biochar_market_study_nitidae_2025_vf.pdf",
-        "_comment_greenchar_reference_scope": "GreenChar public150 USD quotation is per tonneCO2 removed, not per tonne hydrochar; excluded from physical-product revenue. https://www.greenchar.co/ . No certified soil-amendment qualification or carbon-credit sale is inferred."
+        "_comment_greenchar_reference_scope": "GreenChar public150 USD quotation is per tonneCO2 removed, not per tonne hydrochar; excluded from physical-product revenue. https://www.greenchar.co/ . No certified soil-amendment qualification or carbon-credit sale is inferred.",
+        "implementation": "composition_resolved",
+        "_comment_conversion_status": "Default Wang biochemical composition response anchored to food-waste condition-dependent yield/HHV, with staged heat recovery at 220 C, 1 h and 20% solids. Mixed-waste transfer and solid CHONS remain screening assumptions; published_model_reproduced=False and comparison_ready=False. https://doi.org/10.1016/j.renene.2021.11.001 https://doi.org/10.3390/en15155342"
     },
     "fast_pyrolysis": {
         "config": {
