@@ -45,6 +45,21 @@ Heavy stiff-ODE dynamic tests (`adm`/`asm`/`bsm1`/`bsm2`/`metab`/`pm2`/`werf`) r
 
 **Flaky-looking dynamic-sim failures:** don't diagnose a stochastic test from a single run. Loop 6+ times and sweep `PYTHONHASHSEED=0..7` before attributing a cause — the werf I3 sim looked like a clean upstream BioSTEAM regression in a one-shot A/B but was actually seed-dependent on both versions (root cause: `flexsolve` sets `np.seterr(divide='raise', invalid='raise')` globally at import, turning harmless transient invalid/divide ops in a stiff BDF solve into hash-sensitive `FloatingPointError`s). Fixed upstream in `biosteam/_system.py::dynamic_run` via an `np.errstate` guard.
 
+## CI workflows
+
+"BioSTEAM stack" means biosteam + thermosteam + hensmith. Design intent: a push must fail only if our edit is the problem (pinned stack); a BioSTEAM release or master change that breaks us must show up weekly so we patch before users hit it.
+
+| Workflow | Trigger | EXPOsan | QSDsan | BioSTEAM stack |
+|---|---|---|---|---|
+| `build-latest.yml` | push/PR to `main` | checkout | `main` (git, force-reinstalled) | pinned (`.github/requirements-release.txt`) |
+| `retry-with-upstream-master` (in `build-latest.yml`) | only if the tests fail | checkout | `main` (git) | master |
+| `build-released.yml` | weekly | checkout (tests) | PyPI release (from the `qsdsan==` pin) | latest PyPI, unpinned |
+| `build-upstream.yml` | weekly | checkout | `main` (git) | master |
+
+- **`qsdsan==X` is an exact pin**, so `pip install git+...QSDsan.git` alone is a silent no-op when QSDsan `main` has the same version as PyPI: CI then tests the PyPI release, not `main`, so tests expecting unreleased QSDsan changes fail. Every job that must test QSDsan `main` installs it with `pip install --no-deps --force-reinstall git+...QSDsan.git`; `--no-deps` keeps the pinned stack.
+- `build-released.yml` deliberately has no QSDsan git install. Its tests come from the checkout, so it fails whenever EXPOsan `main` needs a QSDsan fix that is not released yet; it goes green after the QSDsan release and the `qsdsan==` bump.
+- Push CI stays **pinned** on purpose (Dependabot bumps the pins), so an unrelated BioSTEAM release can't turn PRs red. Unpinned and master runs are weekly only.
+
 ## Module-specific status (verify current state before relying on these)
 
 - **metab**: two TEA/LCA "expected" baselines exist and are NOT interchangeable — `results/discrete_DVs/*.xlsx` (reproducible to ~0.5% by the current stack, a legitimate regression target) vs. the commented-out asserts in `tests/test_metab.py` (off by 4-9× even on the exact Feb-2024 stack that produced them; not a usable target). When debugging metab drift, confirm which baseline is being asked about first.
