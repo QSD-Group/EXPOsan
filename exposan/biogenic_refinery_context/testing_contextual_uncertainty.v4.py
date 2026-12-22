@@ -126,15 +126,15 @@ for _, row in df.iterrows():
         median = np.median(values)
         lower = np.percentile(values, 5)
         upper = np.percentile(values, 95)
-        metric_values[metric.name] = (mean, median, lower, upper)
+        metric_values[metric.name] = (metric.units, mean, median, lower, upper)
 
-    # Store only summarized results for each facility
-    result = {'NPDES ID2': facility, 'Biosolids_tpy': tpy}
-    for name, (mean, median, lower, upper) in metric_values.items():
-        result[f'{name} (mean)'] = mean
-        result[f'{name} (median)'] = median
-        result[f'{name} (5th pct)'] = lower
-        result[f'{name} (95th pct)'] = upper
+    # Store only summarized results for each facility (units in the column headers)
+    result = {'NPDES ID2': facility, 'Biosolids_tpy [dry ton biosolids/yr]': tpy}
+    for name, (units, mean, median, lower, upper) in metric_values.items():
+        result[f'{name} [{units}] (mean)'] = mean
+        result[f'{name} [{units}] (median)'] = median
+        result[f'{name} [{units}] (5th pct)'] = lower
+        result[f'{name} [{units}] (95th pct)'] = upper
 
     results.append(result)
 

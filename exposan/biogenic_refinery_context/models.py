@@ -84,22 +84,22 @@ def add_metrics(model):
     
     metrics = [
         Metric('Cost per ton biochar', lambda: cost_per_ton_biochar(model), 'USD/ton biochar'),
-        Metric('GWP per ton biosolids', lambda: gwp_per_ton_biosolids(model), 'kg CO2-eq/ton biosolids'),
+        Metric('GWP per ton biosolids', lambda: gwp_per_ton_biosolids(model), 'kg CO2-eq/dry ton biosolids'),
         Metric('Biochar generated', lambda: biochar_generated(model), 'ton biochar/yr'),
         Metric('Sequesterable carbon', lambda: sequesterable_carbon(model), 'ton C/yr'),
-        Metric('Drying requirement', lambda: drying_requirement(model), 'GJ/ton biosolids'),
+        Metric('Drying requirement', lambda: drying_requirement(model), 'GJ/dry ton biosolids'),
         Metric('Drying cost normalized', lambda: drying_cost(model), 'USD/ton biochar'),
         Metric('Cost per ton CO2-eq sequestered', lambda: cost_per_ton_CO2eq_sequestered(model), 'USD/ton CO2-eq'),
         Metric('Energy Conversion Efficiency', lambda: energy_conversion_efficiency(model), '-'),
         Metric('Char Yield (db %)', lambda: char_yield(model), '%'),
         Metric('Ash Content Feedstock (db %)', lambda: ash_content_feedstock(model), '%'),
-        Metric('Moisture Content Feedstock', lambda: moisture_content_feedstock(model), '%'),
-        Metric('Biosolids HHV', lambda: biosolids_HHV(model), 'MJ/kg'),
+        Metric('Moisture Content Feedstock', lambda: moisture_content_feedstock(model), 'fraction'),
+        Metric('Biosolids HHV', lambda: biosolids_HHV(model), 'MJ/kg dry'),
         Metric('Drying GHG (as reported)', lambda: drying_GHG_per_kg(model), 'kg CO2-eq/kg dry solids'),
         Metric('Drying GHG (dewatered)', lambda: drying_GHG_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
         Metric('Net GWP (as reported)', lambda: net_GWP_per_kg(model), 'kg CO2-eq/kg dry solids'),
         Metric('Net GWP (dewatered)', lambda: net_GWP_per_kg(model, dewatered=True), 'kg CO2-eq/kg dry solids'),
-        Metric('Drying requirement (dewatered)', lambda: drying_requirement_dewatered(model), 'GJ/ton biosolids'),
+        Metric('Drying requirement (dewatered)', lambda: drying_requirement_dewatered(model), 'GJ/dry ton biosolids'),
         Metric('Energy Conversion Efficiency (dewatered)', lambda: energy_conversion_efficiency_dewatered(model), '-'),
     ]
     model.metrics = metrics
