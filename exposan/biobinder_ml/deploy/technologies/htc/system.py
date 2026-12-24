@@ -15,6 +15,7 @@ from uuid import uuid4
 import warnings
 import re
 import biosteam as bst
+import qsdsan as qs
 from .process_settings import HTCConfig, SHORT_TON_KG
 from .feedstock_basis import FeedBasis, characterize_feed, blend_feeds
 from .chemicals import create_thermo, feed_property_audit, SOLID_IDS
@@ -48,15 +49,17 @@ class HTCResult(ThermalResult):
             from .tea import analyze
         return analyze(self,native_system=native_system,return_tea=return_tea)
 
-    def to_qsdsan(self,factors,*,ID=None,avoided_disposal_kg_co2e_t=0.):
-        from .lca import create_lca
-        return self.native_system,create_lca(self,factors,ID=ID,
+    def to_qsdsan(self,factors=None,*,ID=None,avoided_disposal_kg_co2e_t=0.):
+        if factors is None:
+            return self.native_system, create_lca(self, ID=ID), self.native_streams
+        from .lca import create_lca as create_inventory_lca
+        return self.native_system,create_inventory_lca(self,factors,ID=ID,
             avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t),self.native_streams
 
 
 def create_system(capacity_tpd=None,*,dry_short_tpd=None,capacity_uptime_ratio=None,uptime_ratio=None,feedstock='food',recipe=None,
                   blend_basis='wet',feed_options=None,config=None,economics=None,markets=None,ID=None,
-                  yield_model='wang',wang_options=None):
+                  yield_model='wang',wang_options=None,with_lca=True):
     """Simulate online wet t/day OR nameplate dry US short t/day, never both.
 
     FeedBasis supplies an independently resolved feed. A recipe is resolved
@@ -70,17 +73,23 @@ def create_system(capacity_tpd=None,*,dry_short_tpd=None,capacity_uptime_ratio=N
     """
     if yield_model == 'wang':
         from .wang_yields import create_system as create_wang_system
-        return create_wang_system(capacity_tpd,dry_short_tpd=dry_short_tpd,
+        result = create_wang_system(capacity_tpd,dry_short_tpd=dry_short_tpd,
             capacity_uptime_ratio=capacity_uptime_ratio,uptime_ratio=uptime_ratio,
             feedstock=feedstock,recipe=recipe,blend_basis=blend_basis,feed_options=feed_options,
             config=config,economics=economics,markets=markets,ID=ID,wang_options=wang_options)
+        if with_lca:
+            create_lca(result)
+        return result
     if yield_model not in ('k23','legacy_k23'):raise ValueError("yield_model must be 'wang' or explicit legacy 'k23'")
     if wang_options is not None:raise ValueError('wang_options requires yield_model=wang')
     from .legacy import create_k23_system
-    return create_k23_system(capacity_tpd,dry_short_tpd=dry_short_tpd,
+    result = create_k23_system(capacity_tpd,dry_short_tpd=dry_short_tpd,
         capacity_uptime_ratio=capacity_uptime_ratio,uptime_ratio=uptime_ratio,
         feedstock=feedstock,recipe=recipe,blend_basis=blend_basis,feed_options=feed_options,
         config=config,economics=economics,markets=markets,ID=ID)
+    if with_lca:
+        create_lca(result)
+    return result
 
 
 def _build_equipment_system(capacity_tpd=None,*,dry_short_tpd=None,capacity_uptime_ratio=None,uptime_ratio=None,
@@ -118,7 +127,7 @@ def _build_equipment_system(capacity_tpd=None,*,dry_short_tpd=None,capacity_upti
         raise ValueError('Reactor pressure must exceed water saturation pressure')
     streams={};path=[];facilities=[];named={}
     def stream(name,**kwargs):
-        s=bst.Stream(tag+'_'+name,thermo=thermo,**kwargs);streams[name]=s;return s
+        s=qs.SanStream(tag+'_'+name,thermo=thermo,**kwargs);streams[name]=s;return s
     def unit(cls,name,ins,outs,facility=False,**kwargs):
         u=cls(tag+'_'+name,ins=ins,outs=outs,thermo=thermo,**kwargs)
         named[name]=u;(facilities if facility else path).append(u);return u
@@ -272,3 +281,78 @@ def _build_equipment_system(capacity_tpd=None,*,dry_short_tpd=None,capacity_upti
         heat_import=heating*1000,cooling=cooling*1000,shaft_power=power*3600,
         internal_heat_recovered=float(recovery.total_heat_transfer))
     return result
+
+
+def create_lca(result, *, ID=None):
+    """Link simulated streams and utilities after native TEA construction."""
+    if ID is None and getattr(result, 'native_lca', None) is not None:
+        return result.native_lca
+    import qsdsan as qs
+    from .._lca import gwp_dict, record_native_lca
+    result._check_snapshot()
+    _, tea = result.tea(return_tea=True)
+    sys = result.native_system
+    streams = result.native_streams
+    lifetime = tea.duration[1] - tea.duration[0]
+    tag = ID or sys.ID
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_feedstock_item', linked_stream=streams['feedstock'],
+        GWP=gwp_dict['avoided_landfill'])
+
+    trans_feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_trans_feedstock_item', linked_stream=streams['haul_service'],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*result.economics.feedstock_transport_distance_km)
+    ro_water_item = qs.StreamImpactItem(
+        ID=tag+'_makeup_RO_water_item', linked_stream=streams['makeup_RO_water'],
+        GWP=gwp_dict['process_water'])
+    process_water_item = qs.StreamImpactItem(
+        ID=tag+'_process_water_item', linked_stream=streams['makeup_process_water'],
+        GWP=gwp_dict['process_water'])
+    wastewater_item = qs.StreamImpactItem(
+        ID=tag+'_wastewater_item', linked_stream=streams['wastewater'],
+        GWP=gwp_dict['wastewater_mass'])
+    # Biogenic CO2 release and biomass uptake balance within the comparison boundary.
+    gas = streams['gas']
+    gas_item = qs.StreamImpactItem(
+        ID=tag+'_gas_item', linked_stream=gas, GWP=1.,
+        flow_getter=lambda s: float(s.imass['CH4'])*gwp_dict['biogenic_methane']
+            if 'CH4' in s.chemicals.IDs else 0.)
+    hydrochar = streams.get('pellets', streams['hydrochar'])
+    saleable = (result.design['marketable_product_kg_year']/(hydrochar.F_mass*result.hours)
+                if hydrochar.F_mass else 0.)
+    # Main-product allocation excludes the hydrochar displacement item.
+    hydrochar_item = qs.StreamImpactItem(
+        ID=tag+'_hydrochar_item', linked_stream=hydrochar, functional_unit='MJ',
+        flow_getter=lambda s: s.HHV/1000*saleable, GWP=-gwp_dict['avoided_boiler_fuel'])
+    stream_items = (feedstock_item, trans_feedstock_item, ro_water_item,
+        process_water_item, wastewater_item, gas_item, hydrochar_item)
+    main_products = (hydrochar,)
+    missing = []
+    notes = ['Hydrochar product CI excludes its own fuel-displacement credit.',
+             'Sold hydrochar displaces residual-oil supply by HHV; equal 80% boiler efficiencies assumed; own credit excluded from product CI.',
+             'Generic industrial wastewater treatment is characterized on wet mass; COD-specific refinement remains available.']
+
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=gwp_dict['cooling'])
+    other_items = {
+        e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+        steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+        cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime,
+    }
+
+    unsold_hydrochar_item = qs.ImpactItem(
+        ID=tag+'_unsold_hydrochar_item', functional_unit='kg', GWP=gwp_dict['solid_disposal'])
+    other_items[unsold_hydrochar_item.ID] = lambda: hydrochar.F_mass*(1-saleable)*sys.operating_hours*lifetime
+    lca = qs.LCA(
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24), **other_items)
+    # Native discovery covers boundary streams; explicit entries retain selected internal streams.
+    for item in stream_items:
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
+    return record_native_lca(result, lca, main_products, missing=missing, notes=notes)

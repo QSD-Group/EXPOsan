@@ -320,7 +320,16 @@ class Result:
     def to_json(self):
         return json.dumps(dict(**asdict(self), tea=self.tea()), indent=2, allow_nan=False)
 
-    def to_qsdsan(self, factors, **kwargs):
+    def to_qsdsan(self, factors=None, **kwargs):
         """Build native streams, utilities and LCA; requires BioSTEAM/QSDsan."""
+        if factors is None:
+            if self.technology.startswith('AD-'):
+                from .ad import create_lca
+            elif self.technology == 'Composting-ASP':
+                from .composting import create_lca
+            else:
+                raise ValueError('Shared stream-linked LCA requires a technology-specific factory')
+            lca = create_lca(self, **kwargs)
+            return self.native_system, lca, self.native_streams
         from ._native import to_qsdsan
         return to_qsdsan(self, factors, **kwargs)

@@ -21,6 +21,7 @@ References
 # import warnings
 # warnings.filterwarnings('ignore')
 import numpy as np
+from uuid import uuid4
 import os, biosteam as bst, qsdsan as qs
 from qsdsan import sanunits as qsu
 from qsdsan.utils import clear_lca_registries
@@ -98,29 +99,7 @@ __all__ = ('create_system', 'gwp_dict')
 
 
 
-gwp_dict = {
-       'feedstock': 0,
-       'landfill': 400/1e3, # nearly 400 kg CO2e/tonne, Nordahl et al., 2020
-       'composting': -41/1e3, # -41 kg CO2e/tonne, Nordahl et al., 2020
-       'anaerobic_digestion': (-36-2)/2, # -36 to -2 kg CO2e/tonne, Nordahl et al., 2020
-       'trans_feedstock': 0.011856, # 78 km, https://ecoquery.ecoinvent.org/3.10/cutoff/dataset/9393/impact_assessment, Snowden-Swan PNNL 32731
-       'trans_biocrude': 0.024472, # 100 miles,https://ecoquery.ecoinvent.org/3.10/cutoff/dataset/9393/impact_assessment, Snowden-Swan PNNL 32731
-       'H2': -9.3368, # Compressed gaseous H2 produced from NA NG for SAF Prodcution, GREET 2024
-       'natural_gas': 0.3674+(44/16), # NA NG from Shale and Conventional Recovery, include combustion, GREET 2024
-       'process_water': 0,
-       'electricity': 0.3855 , # kg CO2e/kWh, Non-distributed U.S. Mix, GREET 2024
-       'steam': 85.4330/1e3, # g CO2e/MJ, Mix: Natural Gas and Still Gas, GREET 2024
-       'cooling_water': 0.068359242, # https://ecoquery.ecoinvent.org/3.10/cutoff/dataset/14408/impact_assessment
-       'chilled_water': 0.068359242, # https://ecoquery.ecoinvent.org/3.10/cutoff/dataset/14408/impact_assessment
-       'cooling': 0.066033, # kg CO2e/MJ, Feng et al., 2024
-       'diesel': -0.6456 , # kg CO2e/kg, Conventional Diesel from Crude Oil for US Refineries, GREET 2024
-       'N': -3.5022, # kg CO2e/kg N, Mix: Nitrogen Average, GREET 2024
-       'P': -1.1506*(98/31), # H3PO4, Production of Phosphoric Acid, GREET 2024
-       'K': -1.6145*(56/39), # KOH, Production, GREET 2024
-       'COD': 1.7, # Li et al., 2023
-       'wastewater': 0.2629/1e3, # kg CO2e/m3, Industrial Wastewater Treatment, GREET 2024
-       'ethylene': 1.0159 #US Average Production, GREET 2024
-       }
+from exposan.biobinder_ml.deploy.technologies._lca import gwp_dict
 
 def create_system(
         flowsheet=None,
@@ -925,6 +904,7 @@ def create_system(
     qs.PowerUtility.price = EC_config.get('electricity_price', price_dct['electricity']) if EC_config else price_dct['electricity']
     electricity_GHG = EC_config.get('electricity_GHG', gwp_dict['electricity']) if EC_config else gwp_dict['electricity']
 
+    sys.simulate()
     tea = create_tea(sys, cls=BiobinderTEA, **binder_tea_kwargs)
     land_factor = 115000/24 #115000 gal/day, PNNL 32731
     tea.land = lambda: 90000+(tea.system.flowsheet.unit.BiocrudeScaler.outs[0].F_vol*264.172)/land_factor*4.692*1e6 # 6% of 78.2M$, PNNL 32731
@@ -935,142 +915,66 @@ def create_system(
     # qs.ImpactItem.load_from_file(os.path.join(data_path, 'impact_items.xlsx'))
     # print("Loaded Impact Items:")
    
-    GWP = qs.ImpactIndicator('GWP',
-                              alias='GlobalWarmingPotential',
-                              method='Ecoinvent',
-                              category='environmental impact',
-                              unit='kg CO2-eq',)
-           
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    tag = sys.ID+'_'+uuid4().hex[:8]
     feedstock_item = qs.StreamImpactItem(
-        ID='feedstock_item',
-        linked_stream=scaled_feedstock,
-        GWP=-gwp_dict['landfill'],
-        )
+        ID=tag+'_feedstock_item', linked_stream=scaled_feedstock,
+        GWP=gwp_dict['avoided_landfill'])
     trans_feedstock_item = qs.StreamImpactItem(
-        ID='feedstock_trans_surrogate_item',
-        linked_stream=FeedstockTrans.ins[1],
-        GWP=gwp_dict['trans_feedstock'],
-        )
+        ID=tag+'_feedstock_trans_surrogate_item', linked_stream=FeedstockTrans.ins[1],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*feedstock_transport_distance_km if not decentralized_HTL else 0.)
     process_water_item = qs.StreamImpactItem(
-        ID='scaled_process_water_item',
-        linked_stream=ProcessWaterScaler.ins[0],
-        GWP=gwp_dict['process_water'],
-        )
-    trans_biocrude_item=qs.StreamImpactItem(
-        ID='biocrude_trans_surrogate_item',
-        linked_stream=BiocrudeTrans.ins[1],
-        GWP=gwp_dict['trans_biocrude'],
-        )
+        ID=tag+'_scaled_process_water_item', linked_stream=ProcessWaterScaler.ins[0],
+        GWP=gwp_dict['process_water'])
+    # PNNL-32731 biocrude delivery: 100 miles = 160.9344 km.
+    # https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-32731.pdf
+    trans_biocrude_item = qs.StreamImpactItem(
+        ID=tag+'_biocrude_trans_surrogate_item', linked_stream=BiocrudeTrans.ins[1],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_biocrude'],
+        flow_getter=lambda s: s.F_mass/1000*160.9344 if decentralized_HTL and not decentralized_upgrading else 0.)
+    # HTL's imported NG includes supply and complete methane oxidation at the plant.
     natural_gas_item = qs.StreamImpactItem(
-        ID='natural_gas_item',
-        linked_stream=natural_gas,
-        GWP=gwp_dict['natural_gas'],
-        )
+        ID=tag+'_natural_gas_item', linked_stream=natural_gas,
+        GWP=gwp_dict['natural_gas_supply']+gwp_dict['methane_combustion_CO2'])
     ww_to_disposal_item = qs.StreamImpactItem(
-        ID='ww_to_disposal_item',
-        linked_stream=ww_to_disposal,
-        GWP=gwp_dict['wastewater'], 
-        )
-    # hydroponic_water_item = qs.StreamImpactItem(
-    #     ID='hydroponic_water',
-    #     linked_stream=hydroponic_water,
-    #     GWP=gwp_dict['process_water'], 
-    #     )
+        ID=tag+'_ww_to_disposal_item', linked_stream=ww_to_disposal,
+        GWP=gwp_dict['wastewater_mass'])
     solids_to_disposal_item = qs.StreamImpactItem(
-        ID='solids_to_disposal_item',
-        linked_stream=solids_to_disposal,
-        GWP=gwp_dict['trans_feedstock'],
-        )
+        ID=tag+'_solids_to_disposal_item', linked_stream=solids_to_disposal,
+        GWP=gwp_dict['solid_disposal'])
     recovered_N_item = qs.StreamImpactItem(
-        ID='recovered_N_item',
-        linked_stream=recovered_N,
-        GWP=gwp_dict['N'],
-        )
+        ID=tag+'_recovered_N_item', linked_stream=recovered_N, GWP=-gwp_dict['N'])
     recovered_P_item = qs.StreamImpactItem(
-        ID='recovered_P_item',
-        linked_stream=recovered_P,
-        GWP=gwp_dict['P'],
-        )
+        ID=tag+'_recovered_P_item', linked_stream=recovered_P, GWP=-gwp_dict['P'])
     recovered_K_item = qs.StreamImpactItem(
-        ID='recovered_K_item',
-        linked_stream=recovered_K,
-        GWP=gwp_dict['K'],
-        )
+        ID=tag+'_recovered_K_item', linked_stream=recovered_K, GWP=-gwp_dict['K'])
     recovered_H2_item = qs.StreamImpactItem(
-        ID='recovered_H2_item',
-        linked_stream=recovered_H2,
-        GWP=gwp_dict['H2'],
-        )
+        ID=tag+'_recovered_H2_item', linked_stream=recovered_H2, GWP=-gwp_dict['avoided_H2_supply'])
+    # Energy-equivalent HTL fuel/diesel substitution; diesel HHV=45.5 MJ/kg is the reference assumption.
     biofuel_item = qs.StreamImpactItem(
-        ID='biofuel_item',
-        linked_stream=biofuel,
-        GWP=gwp_dict['diesel'],
-        )
-    e_item = qs.ImpactItem(
-        ID='e_item',
-        GWP=electricity_GHG,
-        )
-    steam_item = qs.ImpactItem(
-        ID='steam_item',
-        GWP=gwp_dict['steam'],
-        )
-    cooling_item = qs.ImpactItem(
-        ID='cooling_item',
-        GWP=gwp_dict['cooling'],
-        )
-    # LCA adjustment based on system configuration
-    fake_stream= qs.SanStream('Nothing', price=0)
-    nothing_item = qs.StreamImpactItem(
-        ID='nothing_item',
-        linked_stream=fake_stream,
-        GWP=0,
-        )
-    if decentralized_HTL is False:
-    # Centralized HTL, Centralized upgrading
-        trans_feedstock_item.linked_stream = FeedstockTrans.ins[1]  # feedstock transportation stream
-        trans_biocrude_item.linked_stream = fake_stream             # No biocrude transportation
-    elif decentralized_upgrading is False:
-    # Decentralized HTL, centralized upgrading
-        trans_feedstock_item.linked_stream = fake_stream            # No feedstock transportation
-        trans_biocrude_item.linked_stream = BiocrudeTrans.ins[1]    #biocrude tranportation stream
-    else:
-    # Fully decentralized (no transportation needed)
-        trans_feedstock_item.linked_stream = fake_stream            # No feedstock transportation
-        trans_biocrude_item.linked_stream = fake_stream             # No biocrude transportation
-          
-    # def update_cooling_impacts():
-    #     # cooling_duties = {}
-    #     # total_cooling_duty = sys.get_cooling_duty()
-    #     # for unit in sys.units:
-    #     #     for utility in unit.heat_utilities:
-    #     #         if utility.agent and utility.agent.ID in gwp_dict:
-    #     #             agent_id = utility.agent.ID
-    #     #             duty = utility.duty
-    #     #             cooling_duties[agent_id] = cooling_duties.get(agent_id, 0) + duty
-    #     #             total_cooling_duty += duty
-    
-    #     # if total_cooling_duty == 0:
-    #     #     raise ValueError("Total cooling duty is zero; no cooling agents are contributing.")
-    
-    #     # # Calculate weighted GWP
-    #     # weighted_gwp = sum(
-    #     #     (cooling_duties[agent] / total_cooling_duty) * gwp_dict[agent]
-    #     #     for agent in cooling_duties
-    #     # )
-
-    #     cooling_item.CFs['GWP'] = gwp_dict['cooling'] # weighted_gwp
-    #     return sys.get_cooling_duty() / 1000 * lifetime
-        
-    lifetime = tea_kwargs['duration'][1] - tea_kwargs['duration'][0]
+        ID=tag+'_biofuel_item', linked_stream=biofuel,
+        flow_getter=lambda s: s.HHV/1000/45.5, GWP=-gwp_dict['avoided_diesel_supply'])
+    biobinder_item = qs.StreamImpactItem(
+        ID=tag+'_biobinder_item', linked_stream=biobinder, GWP=-gwp_dict['avoided_bitumen'])
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=gwp_dict['cooling'])
+    lifetime = tea.duration[1]-tea.duration[0]
     lca = qs.LCA(
-        system=sys,
-        lifetime=lifetime,
-        simulate_system=False,
-        uptime_ratio=sys.operating_hours / (365 * 24),
-        e_item=lambda: (sys.get_electricity_consumption() - sys.get_electricity_production()) * lifetime,
-        steam_item=lambda: sys.get_heating_duty() / 1000 * lifetime,
-        cooling_item=lambda: sys.get_cooling_duty() / 1000 * lifetime, # this function will run during LCA
-        )
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24),
+        **{e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+           steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+           cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime})
+    for item in (feedstock_item, trans_feedstock_item, process_water_item, trans_biocrude_item,
+                 natural_gas_item, ww_to_disposal_item, solids_to_disposal_item,
+                 recovered_N_item, recovered_P_item, recovered_K_item, recovered_H2_item,
+                 biofuel_item, biobinder_item):
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
 
     return sys
 
@@ -1170,6 +1074,8 @@ if __name__ == '__main__':
     CrudeHeavyDis = sys.flowsheet.unit.CrudeHeavyDis
     print("Used Lr, Hr, LHK:", CrudeHeavyDis.Lr, CrudeHeavyDis.Hr, CrudeHeavyDis.LHK)
     # sweep_tipping_fee(sys,  price_dct, factor=SnowdenSwan_factor)
+
+
 
 
 

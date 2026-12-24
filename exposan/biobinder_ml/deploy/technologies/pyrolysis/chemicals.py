@@ -140,6 +140,13 @@ def create_chemicals(feedstock,config):
         'fast_pyrolysis')
     chemicals = [c.copy(c.ID,CAS=c.CAS) for c in base.chemicals]
     chemicals.extend(tmo.Chemical(k) for k in ('Ethane','Propane','Butane','Pentane'))
+    # CaO wet-FGD branch: SO2 + CaO + 0.5 O2 -> CaSO4, BioSTEAM boiler chemistry.
+    # https://biosteam.readthedocs.io/en/latest/_modules/biosteam/facilities/_boiler_turbogenerator.html
+    for ID in ('CaO', 'CaSO4'):
+        if ID not in {ch.ID for ch in chemicals}:
+            chemical = tmo.Chemical(ID, phase='s')
+            chemical.default()
+            chemicals.append(chemical)
     by_ID = {c.ID:c for c in chemicals}
     audit = {}
     rows = list(BIO_OIL)+list(INTERMEDIATES)+list(UPGRADED_OIL)+[

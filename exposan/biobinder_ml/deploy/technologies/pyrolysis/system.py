@@ -25,6 +25,7 @@ from .process_settings import (PyrolysisConfig, CEPCI_2020, GAL, operating_price
 from .chemicals import create_chemicals
 from .equipment import cost_audit, EXCLUDED_ITEMS
 from .incentives import liquid_rin_revenues
+from .scrubber import SprayTowerFGD, ScrubberConfig
 from .units import (FeedDryer, Conversion, Quench, OilFilter, OilStorage, Upgrading,
     HeavySplit, Hydrocracking, ProductFinishing, HydrogenPlant, HydrogenDistribution,
     HeatRecovery, BalanceOfPlant, ProductStorage, WaterDistribution, InventoryMaterials,
@@ -54,15 +55,17 @@ class PyrolysisResult(ThermalResult):
         from .tea import analyze
         return analyze(self, native_system=native_system, return_tea=return_tea)
 
-    def to_qsdsan(self, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
-        from .lca import create_lca
+    def to_qsdsan(self, factors=None, *, ID=None, avoided_disposal_kg_co2e_t=0.):
+        if factors is None:
+            return self.native_system, create_lca(self, ID=ID), self.native_streams
+        from .lca import create_lca as create_inventory_lca
         self._check_snapshot()
-        return self.native_system, create_lca(self, factors, ID=ID,
+        return self.native_system, create_inventory_lca(self, factors, ID=ID,
             avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t), self.native_streams
 
 
 def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None,
-                  characterization=None, markets=None, ID=None):
+                  characterization=None, markets=None, ID=None, with_lca=True):
     """Return a PyrolysisResult; capacity is wet metric tonnes/operating day.
 
     ``economics`` retains the common financing, utility tariffs and feed price.
@@ -160,13 +163,26 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         products = ('bio_oil',)
         water_demands = []
     air,stack,ash = stream('combustion_air',phase='g'),stream('stack_gas',phase='g'),stream('combustor_ash',phase='s')
+    raw_stack = stream('raw_flue_gas',phase='g') if c.flue_gas_desulfurization else stack
     thermal_units = list(path)+([hplant,drivers] if c.scenario == 'hydrotreated' else [])
-    recovery = unit(HeatRecovery,'heat_recovery',(char,retentate,fuelgas,air),(stack,ash),
+    recovery = unit(HeatRecovery,'heat_recovery',(char,retentate,fuelgas,air),(raw_stack,ash),
         facility=True,config=c,process_units=thermal_units,reactor=reactor,heating_agent=agent)
     solids_inputs.append(ash)
+    scrubber = None
+    if c.flue_gas_desulfurization:
+        scrubber_water = stream('scrubber_water')
+        scrubber_lime = stream('scrubber_lime',phase='s',price=prices['scrubber_lime']['price_2020'])
+        scrubber_air = stream('scrubber_oxidation_air',phase='g')
+        scrubber_purge = stream('scrubber_slurry')
+        scrubber = unit(SprayTowerFGD,'flue_gas_scrubber',
+            (raw_stack,scrubber_water,scrubber_lime,scrubber_air),(stack,scrubber_purge),
+            facility=True,config=ScrubberConfig(**(c.scrubber_options or {})),heating_agent=agent)
+        scrubber.network_priority = recovery.network_priority+.1
+        water_demands.append(scrubber_water)
+        solids_inputs.append(scrubber_purge)
     cw,evap,blowdown = stream('cooling_makeup'),stream('cooling_evaporation',phase='g'),stream('cooling_blowdown')
     bop = unit(BalanceOfPlant,'balance_of_plant',cw,(evap,blowdown),facility=True,
-        config=c,process_units=thermal_units+[recovery],reactor=reactor,heating_agent=agent)
+        config=c,process_units=thermal_units+[recovery]+([scrubber] if scrubber is not None else []),reactor=reactor,heating_agent=agent)
     water_demands.append(cw); water_inputs.append(blowdown)
     materials,spent = stream('consumables'),stream('spent_materials',phase='s')
     im = unit(InventoryMaterials,'materials',materials,spent,facility=True,
@@ -205,8 +221,8 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
             for name,value in u.installed_costs.items():
                 equipment.append(dict(name=u.ID+': '+name,owner=u.ID,installed_usd=float(value),
                     purchase_usd=float(u.purchase_costs[name]),target_year=2020,
-                    source_cost_audit=_native_cost_metadata(u,name),
-                    source='https://biosteam.readthedocs.io/en/latest/API/units/index.html'))
+                    source_cost_audit=u.cost_metadata() if isinstance(u,SprayTowerFGD) else _native_cost_metadata(u,name),
+                    source=u.cost_metadata()['source'] if isinstance(u,SprayTowerFGD) else 'https://biosteam.readthedocs.io/en/latest/API/units/index.html'))
     hours = system.operating_hours
     # NREL/TP-6A20-62548 section 6.5.7.1 scales integrated staffing with
     # physical annual fuel gallons, independently of prices or marketability.
@@ -256,6 +272,9 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
     extras = {key:float(materials.imass[chem])*hours*prices[key]['price_2020'] for chem,key in component_prices.items()}
     for chem,key in component_prices.items(): inventory[key+'_kg'] = float(materials.imass[chem])*hours
     extras['natural_gas'] = inventory['natural_gas_kg']*prices['natural_gas']['price_2020']
+    if scrubber is not None:
+        inventory['scrubber_lime_kg'] = scrubber_lime.F_mass*hours
+        extras['scrubber_lime'] = inventory['scrubber_lime_kg']*prices['scrubber_lime']['price_2020']
     inventory['sulfiding_agent_kg'] = streams['sulfiding_agent'].F_mass*hours if 'sulfiding_agent' in streams else 0.
     extras['sulfiding_agent'] = inventory['sulfiding_agent_kg']*prices['sulfiding_agent']['price_2020']
     hydrogen = streams['hydrogen_supply'].F_mass if 'hydrogen_supply' in streams else 0.
@@ -302,6 +321,10 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         cooling_cost_basis='Onsite tower: water, chemicals and power explicitly inventoried; no duplicate cooling-service charge.',
         native_warnings=list(dict.fromkeys(str(w.message) for w in caught)),comparison_ready=False)
     design['RIN_policy'] = rin_policy
+    design['flue_gas_scrubber'] = (dict(scrubber.design_results, **scrubber.cost_metadata())
+                                  if scrubber is not None else {'enabled':False})
+    if scrubber is not None:
+        notes.append('Wet spray-tower FGD: prescribed 92% SO2 removal, CaO/SO2=1.2 mol/mol; hydraulic assumptions and EPA spray-tower capital range are recorded in flue_gas_scrubber. Wet sulfate purge uses the existing solids-disposal boundary. Lime uses the USGS 2020 at-plant price. The Appendix B CFB package remains unchanged; supplier scope reconciliation is required for detailed capital estimates.')
     if rin_policy['enabled']:
         notes.append('D3 gasoline (Row M) and D7 diesel (Row L) RIN sales assume approved cellulosic final-fuel pathways; sold eligible gallons only. Dated market D3 price is the D7 parity proxy, deflated to 2020 USD with the 20% trading discount applied once; taxable RIN revenue is separate from fuel prices. Mixed-waste eligibility and biomass-only process-energy requirements remain explicit approval assumptions.')
     result = PyrolysisResult('fast_pyrolysis_'+c.scenario,f,e,capacity_tpd,equipment,flows,inventory,design,c.land_acres,
@@ -312,6 +335,8 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         native_system=system,native_streams=streams,config=c)
     from .validation import review_system
     design['validation'] = review_system(result)
+    if with_lca:
+        create_lca(result)
     return result
 
 
@@ -320,3 +345,124 @@ def create_scenarios(capacity_tpd, **kwargs):
     base = kwargs.pop('config',None) or PyrolysisConfig()
     return {scenario:create_system(capacity_tpd,config=replace(base,scenario=scenario),**kwargs)
             for scenario in ('bio_oil','hydrotreated')}
+
+
+def create_lca(result, *, ID=None):
+    """Link stream burdens and utilities after the simulated system's TEA."""
+    if ID is None and getattr(result, 'native_lca', None) is not None:
+        return result.native_lca
+    import qsdsan as qs
+    from .._lca import gwp_dict, record_native_lca
+    result._check_snapshot()
+    _, tea = result.tea(return_tea=True)
+    sys, streams = result.native_system, result.native_streams
+    lifetime = tea.duration[1]-tea.duration[0]
+    tag = ID or sys.ID
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_feedstock_item', linked_stream=streams['feedstock'],
+        GWP=gwp_dict['avoided_landfill'])
+    transport = next(u for u in sys.units if getattr(u, 'is_feedstock_transport', False))
+    trans_feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_trans_feedstock_item', linked_stream=transport.ins[1],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*result.economics.feedstock_transport_distance_km)
+    ro_water_item = qs.StreamImpactItem(
+        ID=tag+'_makeup_RO_water_item', linked_stream=streams['makeup_RO_water'],
+        GWP=gwp_dict['process_water'])
+    process_water_item = qs.StreamImpactItem(
+        ID=tag+'_process_water_item', linked_stream=streams['makeup_process_water'],
+        GWP=gwp_dict['process_water'])
+    wastewater_item = qs.StreamImpactItem(
+        ID=tag+'_wastewater_item', linked_stream=streams['wastewater'],
+        GWP=gwp_dict['wastewater_mass'])
+    # One material-stream item resolves catalyst and chemical component masses.
+    recipes = {'StabilizerCatalyst':'stabilizer_catalyst',
+        'HydrotreaterCatalyst':'HTcatalyst', 'HydrocrackerCatalyst':'HCcatalyst',
+        'CoolingChemicals':'cooling_chemicals', 'BoilerChemicals':'boiler_chemicals'}
+    consumables_item = qs.StreamImpactItem(
+        ID=tag+'_consumables_item', linked_stream=streams['consumables'], GWP=1.,
+        flow_getter=lambda s: sum(float(s.imass[k])*gwp_dict[v] for k,v in recipes.items()))
+    # Mixed solids include spent catalysts: component-specific treatment replaces their bulk haul proxy.
+    spent_factors = {'StabilizerCatalyst':'spent_RuC_recycling',
+        'HydrotreaterCatalyst':'spent_catalyst', 'HydrocrackerCatalyst':'spent_catalyst'}
+    solids_item = qs.StreamImpactItem(
+        ID=tag+'_solids_item', linked_stream=streams['solids_disposal'], GWP=1.,
+        flow_getter=lambda s: (s.F_mass-float(s.imass['Ash'])-
+            sum(float(s.imass[k]) for k in spent_factors))*gwp_dict['solid_disposal']
+            +float(s.imass['Ash'])*gwp_dict['ash_disposal']
+            +sum(float(s.imass[k])*gwp_dict[v] for k,v in spent_factors.items()))
+    # Fossil carbon comes from purchased NG/sulfiding agent; biomass uptake balances biogenic stack CO2.
+    co2 = float(streams['stack_gas'].imass['CO2'])*result.hours
+    fossil_share = result.inventory_annual.get('fossil_co2_kg',0.)/co2 if co2 else 0.
+    stack_item = qs.StreamImpactItem(
+        ID=tag+'_stack_item', linked_stream=streams['stack_gas'], GWP=1.,
+        flow_getter=lambda s: float(s.imass['CO2'])*fossil_share*gwp_dict['fossil_co2']
+            +float(s.imass['CH4'])*gwp_dict['biogenic_methane'])
+    stream_items = [feedstock_item, trans_feedstock_item, ro_water_item,
+        process_water_item, wastewater_item, consumables_item, solids_item, stack_item]
+    if 'natural_gas' in streams:
+        natural_gas_item = qs.StreamImpactItem(
+            ID=tag+'_natural_gas_item', linked_stream=streams['natural_gas'],
+            GWP=gwp_dict['natural_gas_supply'])
+        stream_items.append(natural_gas_item)
+    if 'sulfiding_agent' in streams:
+        sulfiding_agent_item = qs.StreamImpactItem(
+            ID=tag+'_sulfiding_agent_item', linked_stream=streams['sulfiding_agent'],
+            GWP=gwp_dict['dimethyl_sulfide'])
+        stream_items.append(sulfiding_agent_item)
+    if 'scrubber_lime' in streams:
+        scrubber_lime_item = qs.StreamImpactItem(
+            ID=tag+'_scrubber_lime_item', linked_stream=streams['scrubber_lime'], GWP=gwp_dict['lime'])
+        stream_items.append(scrubber_lime_item)
+    notes = ['Char and process gas are internal fuels; bio-oil is an intermediate in hydrotreated mode.',
+             'Biogenic stack CO2 balanced by feed-carbon uptake; fossil CO2 characterized separately.',
+             'Cooling power, water and chemicals are explicit; cooling-service factor is zero for the onsite tower.']
+    missing = []
+    if result.config.scenario == 'bio_oil':
+        oil = streams['bio_oil']
+        saleable = (result.design['product_markets']['bio_oil']['marketed_kg_year']/(oil.F_mass*result.hours)
+                    if oil.F_mass else 0.)
+        bio_oil_item = qs.StreamImpactItem(
+            ID=tag+'_bio_oil_item', linked_stream=oil, functional_unit='MJ',
+            flow_getter=lambda s: s.HHV/1000*saleable, GWP=-gwp_dict['avoided_boiler_fuel'])
+        stream_items.append(bio_oil_item)
+        main_products = (streams['bio_oil'],)
+        notes.append('Sold bio-oil displaces residual-oil supply by HHV; equal 80% boiler efficiencies assumed; own credit excluded from product CI.')
+    else:
+        gasoline_item = qs.StreamImpactItem(
+            ID=tag+'_gasoline_item', linked_stream=streams['gasoline'],
+            GWP=-gwp_dict['avoided_gasoline_supply'])
+        diesel_item = qs.StreamImpactItem(
+            ID=tag+'_diesel_item', linked_stream=streams['diesel'],
+            GWP=-gwp_dict['avoided_diesel_supply'])
+        stream_items.extend((gasoline_item,diesel_item))
+        main_products = (streams['gasoline'], streams['diesel'])
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=0.)
+    other_items = {
+        e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+        steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+        cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime,
+    }
+    if 'hydrogen_supply' in streams:
+        # PNNL-24176 Table A.1: replacement already annualized for three-year life.
+        # Catalyst kg/h=(1.8/11753)*combined reformer-feed CH4 kg/h.
+        # https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-24176.pdf
+        hydrogen_catalyst_item = qs.ImpactItem(
+            ID=tag+'_hydrogen_catalyst_item', functional_unit='kg', GWP=gwp_dict['hydrogen_plant_catalyst'])
+        other_items[hydrogen_catalyst_item.ID] = lambda: (1.8/11753.)*sum(
+            float(streams[name].imass['CH4']) for name in ('reformer_offgas','natural_gas'))*sys.operating_hours*lifetime
+        hydrogen_catalyst_eol_item = qs.ImpactItem(
+            ID=tag+'_hydrogen_catalyst_eol_item', functional_unit='kg', GWP=gwp_dict['mineral_media_landfill'])
+        other_items[hydrogen_catalyst_eol_item.ID] = other_items[hydrogen_catalyst_item.ID]
+    lca = qs.LCA(
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24), **other_items)
+    for item in stream_items:
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
+    return record_native_lca(result, lca, main_products, missing=missing, notes=notes)

@@ -13,5 +13,7 @@ for license details.
 from .process_settings import PyrolysisConfig
 from .system import PyrolysisResult, create_system, create_scenarios
 from .validation import review_system
+from .scrubber import SprayTowerFGD, ScrubberConfig
 
-__all__ = ('PyrolysisConfig','PyrolysisResult','create_system','create_scenarios','review_system')
+__all__ = ('PyrolysisConfig','PyrolysisResult','create_system','create_scenarios','review_system',
+           'SprayTowerFGD','ScrubberConfig')

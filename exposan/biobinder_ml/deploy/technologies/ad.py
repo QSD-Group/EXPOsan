@@ -100,7 +100,7 @@ CAPITAL_SHARES = (
 
 
 def create_system(capacity_tpd=None, *, biogas_nm3_h=None, feedstock='food',
-                  config=None, economics=None, characterization=None):
+                  config=None, economics=None, characterization=None, with_lca=True):
     """Return a screening Result; specify exactly one wet feed or raw biogas capacity.
 
     Biogas sizing is based on incoming VS and achieved methane yield, without
@@ -257,7 +257,7 @@ def create_system(capacity_tpd=None, *, biogas_nm3_h=None, feedstock='food',
                              'DryMatter':remaining_dry-cake_dry},
                    rng={'CH4':rng}, methane_emission={'CH4':leak+slip},
                    biogenic_co2={'CO2':co2+burned*44.01/16.043})
-    return Result('AD-'+c.route, f, e, capacity_tpd, equipment, streams, inventory,
+    result = Result('AD-'+c.route, f, e, capacity_tpd, equipment, streams, inventory,
                   dict(raw_biogas_nm3_h=biogas, methane_nm3_h=methane_nm3_h,
                        digester_volume_m3=volume, slurry_kg_h=slurry,
                        gross_power_kw=generation, power_demand_kw=power_demand,
@@ -291,6 +291,9 @@ def create_system(capacity_tpd=None, *, biogas_nm3_h=None, feedstock='food',
                          'Named-feed biodegradability defaults are cited literature proxies. Without explicit reactor derating, yields represent corrected BMP screening, not validated full-scale performance.',
                          'Wet AD screening: high-solids/woody feeds require a different reactor/cost basis.',
                          'Digestate storage/application emissions and product-use effects require additional inventory.'])
+    if with_lca:
+        create_lca(result)
+    return result
 
 
 def adbc_dairy_costs(wet_cow_equivalents, *, target_cepci=564.1,
@@ -337,6 +340,87 @@ def adbc_dairy_costs(wet_cow_equivalents, *, target_cepci=564.1,
         output.append(dict(name=name, size=n, size_unit='WCE',
                            installed_usd=cost*target_cepci/564.1, source=WSU))
     return output
+
+
+
+
+
+def create_lca(result, *, ID=None):
+    """Build native stream-linked LCA after equipment simulation and TEA."""
+    if ID is None and getattr(result, 'native_lca', None) is not None:
+        return result.native_lca
+    import qsdsan as qs
+    from ._lca import gwp_dict, record_native_lca
+    if getattr(result, 'native_system', None) is None:
+        from ._native import to_qsdsan
+        to_qsdsan(result, ID=ID, build_only=True)
+    sys, streams = result.native_system, result.native_streams
+    _, tea = result.tea(native_system=sys, return_tea=True)
+    lifetime = tea.duration[1]-tea.duration[0]
+    tag = ID or sys.ID
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_feedstock_item', linked_stream=streams['feedstock'],
+        GWP=gwp_dict['avoided_landfill'])
+    trans_feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_trans_feedstock_item', linked_stream=streams['feedstock_trans_surrogate'],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*result.economics.feedstock_transport_distance_km)
+    process_water_item = qs.StreamImpactItem(
+        ID=tag+'_process_water_item', linked_stream=streams['makeup_water'],
+        GWP=gwp_dict['process_water'])
+
+    centrate_item = qs.StreamImpactItem(
+        ID=tag+'_centrate_item', linked_stream=streams['centrate'],
+        GWP=gwp_dict['wastewater_mass'])
+    residue_item = qs.StreamImpactItem(
+        ID=tag+'_residue_item', linked_stream=streams['residue'],
+        GWP=gwp_dict['digestate_disposal'])
+    methane_item = qs.StreamImpactItem(
+        ID=tag+'_methane_emission_item', linked_stream=streams['methane_emission'],
+        flow_getter=lambda s: float(s.imass['CH4']), GWP=gwp_dict['biogenic_methane'])
+    # Biomass uptake balances biogenic fermentation/combustion CO2.
+    co2_item = qs.StreamImpactItem(
+        ID=tag+'_biogenic_co2_item', linked_stream=streams['biogenic_co2'], GWP=0.)
+    # Angouria-Tsorochidou et al. S1: raw-digestate net use transferred to cake dry matter.
+    # Includes 10-km delivery, application and fertilizer replacement.
+    # https://doi.org/10.1016/j.scitotenv.2021.152764
+    digestate_item = qs.StreamImpactItem(
+        ID=tag+'_digestate_item', linked_stream=streams['digestate_product'],
+        flow_getter=lambda s: s.F_mass-float(s.imass['Water']),
+        GWP=gwp_dict['digestate_direct_use_net'])
+    rng_item = qs.StreamImpactItem(
+        ID=tag+'_rng_item', linked_stream=streams['rng'], functional_unit='MJ',
+        flow_getter=lambda s: s.HHV/1000, GWP=-gwp_dict['avoided_natural_gas_supply'])
+    stream_items = (feedstock_item, trans_feedstock_item, process_water_item,
+        centrate_item, residue_item, methane_item, co2_item, digestate_item, rng_item)
+    main_products = (streams['rng'],) if result.technology == 'AD-rng' else ()
+    notes = ['Marketable digestate uses net direct-use credit on dry mass; raw-to-cake transfer is a proxy.',
+             'Net digestate use replaces separate application, nutrient and digestate-delivery items.',
+             'RNG supply displacement uses MJ HHV at the common plant-gate boundary.',
+             'CHP has electricity/heat service outputs; digestate product CI is a separate product report.']
+
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=gwp_dict['cooling'])
+    other_items = {
+        e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+        steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+        cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime,
+    }
+    if result.technology == 'AD-chp':
+        # Net exported electricity is the reference product; its own grid credit is excluded.
+        other_items[e_item.ID] = lambda: sys.get_electricity_consumption()*lifetime
+
+    lca = qs.LCA(
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24), **other_items)
+    for item in stream_items:
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
+    return record_native_lca(result, lca, main_products, notes=notes)
 
 
 if __name__ == '__main__':

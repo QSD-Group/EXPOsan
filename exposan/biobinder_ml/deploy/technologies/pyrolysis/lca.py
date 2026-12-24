@@ -24,7 +24,8 @@ def create_lca(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
     tag = ID or result.native_system.ID
     indicator = qs.ImpactIndicator(tag+'_GWP',unit='kg CO2-eq')
     stream_keys = dict(feedstock_kg='feedstock',natural_gas_kg='natural_gas',residue_kg='solids_disposal',
-                       liquid_kg='wastewater',sulfiding_agent_kg='sulfiding_agent')
+                       liquid_kg='wastewater',sulfiding_agent_kg='sulfiding_agent',
+                       scrubber_lime_kg='scrubber_lime')
     others = []
     for key,value in result.inventory_annual.items():
         if not value: continue

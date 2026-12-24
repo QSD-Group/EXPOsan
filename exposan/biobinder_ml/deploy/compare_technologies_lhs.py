@@ -475,7 +475,7 @@ def htl_case(config,sample):
     lca.lifetime = tea.duration[1]-tea.duration[0]
     lca.uptime_ratio = system.operating_hours/(365*24)
     # Replace the inherited avoided-landfill credit with the shared scenario.
-    item = qs.ImpactItem.get_item('feedstock_item')
+    item = system.flowsheet.stream.scaled_feedstock.stream_impact_item
     if item is None:
         raise ValueError('HTL has no feedstock_item; cannot align the avoided-disposal boundary')
     for indicator in lca.indicators:

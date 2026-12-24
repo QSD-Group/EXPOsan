@@ -16,6 +16,7 @@ from uuid import uuid4
 import math
 import numpy as np
 import biosteam as bst
+import qsdsan as qs
 from .._common import Feedstock,Economics,positive
 from .._transport import create_feedstock_transport,physical_feeds
 from .._thermal_system import ThermalResult,_market
@@ -58,14 +59,16 @@ class HTGResult(ThermalResult):
         from .tea import analyze
         return analyze(self,native_system=native_system,return_tea=return_tea)
 
-    def to_qsdsan(self,factors,*,ID=None,avoided_disposal_kg_co2e_t=0.):
-        from .lca import create_lca
-        return self.native_system,create_lca(self,factors,ID=ID,
+    def to_qsdsan(self,factors=None,*,ID=None,avoided_disposal_kg_co2e_t=0.):
+        if factors is None:
+            return self.native_system, create_lca(self, ID=ID), self.native_streams
+        from .lca import create_lca as create_inventory_lca
+        return self.native_system,create_inventory_lca(self,factors,ID=ID,
             avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t),self.native_streams
 
 
 def create_system(capacity_tpd,*,route=None,feedstock='food',config=None,economics=None,
-                  characterization=None,markets=None,ID=None,cooling_price_usd_mj=0.):
+                  characterization=None,markets=None,ID=None,cooling_price_usd_mj=0.,with_lca=True):
     """Build one route; capacity is operating wet metric tonnes/day.
 
     The comparison workflow already applies its 0.9 capacity convention before
@@ -96,7 +99,7 @@ def create_system(capacity_tpd,*,route=None,feedstock='food',config=None,economi
     tag=ID or 'htg_'+c.route+'_'+uuid4().hex[:8]
     streams={};units=[];named={}
     def stream(name,**kwargs):
-        s=bst.Stream(tag+'_'+name,thermo=thermo,**kwargs);streams[name]=s;return s
+        s=qs.SanStream(tag+'_'+name,thermo=thermo,**kwargs);streams[name]=s;return s
     def unit(cls,name,ins=(),outs=(),**kwargs):
         u=cls(tag+'_'+name,ins=ins,outs=outs,thermo=thermo,**kwargs);units.append(u);named[name]=u;return u
     agent=bst.UtilityAgent(tag+'_process_heat',thermo=thermo,N2=1.,phase='g',T=1400.,T_limit=330.,
@@ -284,4 +287,107 @@ def create_system(capacity_tpd,*,route=None,feedstock='food',config=None,economi
         process_heat=process_heat,electricity=system.power_utility.rate*3600,
         residual=result.design['validation']['energy_residual_kJ_h'],
         status='CPA formation+sensible+departure enthalpy closure; property accuracy screened separately')
+    if with_lca:
+        create_lca(result)
     return result
+
+
+def create_lca(result, *, ID=None):
+    """Link simulated streams and utilities after native TEA construction."""
+    if ID is None and getattr(result, 'native_lca', None) is not None:
+        return result.native_lca
+    import qsdsan as qs
+    from .._lca import gwp_dict, record_native_lca
+    result._check_snapshot()
+    _, tea = result.tea(return_tea=True)
+    sys = result.native_system
+    streams = result.native_streams
+    lifetime = tea.duration[1] - tea.duration[0]
+    tag = ID or sys.ID
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_feedstock_item', linked_stream=streams['feedstock'],
+        GWP=gwp_dict['avoided_landfill'])
+
+    trans_feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_trans_feedstock_item', linked_stream=streams['feedstock_trans_surrogate'],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*result.economics.feedstock_transport_distance_km)
+    dilution_water_item = qs.StreamImpactItem(
+        ID=tag+'_dilution_water_item', linked_stream=streams['dilution_water'],
+        GWP=gwp_dict['process_water'])
+    wastewater_item = qs.StreamImpactItem(
+        ID=tag+'_wastewater_item', linked_stream=streams['wastewater'],
+        GWP=gwp_dict['wastewater_mass'])
+    solids_item = qs.StreamImpactItem(
+        ID=tag+'_solids_item', linked_stream=streams['solids_disposal'],
+        GWP=gwp_dict['solid_disposal'])
+    # Offgas boiler burns biogenic process gas; stack CO2 is balanced by biomass uptake.
+    stack_item = qs.StreamImpactItem(
+        ID=tag+'_stack_item', linked_stream=streams['stack'], GWP=1.,
+        flow_getter=lambda s: float(s.imass['CH4'])*gwp_dict['biogenic_methane'])
+    product = streams[result.config.route]
+    if result.config.route == 'methane':
+        product_item = qs.StreamImpactItem(
+            ID=tag+'_methane_item', linked_stream=product, functional_unit='MJ',
+            flow_getter=lambda s: s.HHV/1000,
+            GWP=-gwp_dict['avoided_natural_gas_supply'])
+    else:
+        product_item = qs.StreamImpactItem(
+            ID=tag+'_hydrogen_item', linked_stream=product,
+            flow_getter=lambda s: float(s.imass['H2']), GWP=-gwp_dict['avoided_H2_supply'])
+    stream_items = [feedstock_item, trans_feedstock_item, dilution_water_item,
+                    wastewater_item, solids_item, stack_item, product_item]
+    if 'scrubber_water' in streams:
+        scrubber_water_item = qs.StreamImpactItem(
+            ID=tag+'_scrubber_water_item', linked_stream=streams['scrubber_water'],
+            GWP=gwp_dict['process_water'])
+        stream_items.append(scrubber_water_item)
+    main_products = (product,)
+    missing = []
+    notes = ['Plant-gate gas product; downstream delivery/refueling excluded.',
+             'Selected-product allocation excludes its own fossil-supply substitution.',
+             'Ru/C supply uses the documented primary-Ru screening recipe.',
+             'CCS requires linkage of the separately constructed capture and storage scenario.']
+
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=gwp_dict['cooling'])
+    other_items = {
+        e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+        steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+        cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime,
+    }
+
+    from .._lca import inventory_from_result
+    inventory = inventory_from_result(result)
+    # Replacement catalysts, membranes and guard media have annual native design inventories.
+    for name in ('catalyst_kg', 'hydrogen_PSA_adsorbent_kg', 'methane_PSA_adsorbent_kg',
+                 'TSA_adsorbent_kg', 'membrane_m2', 'guard_media_kg'):
+        if name not in inventory:
+            continue
+        record = inventory[name]
+        material_item = qs.ImpactItem(
+            ID=tag+'_'+name+'_item', functional_unit=record['unit'],
+            GWP=gwp_dict[record['factor']])
+        other_items[material_item.ID] = record['quantity']*lifetime
+    # Replacement disposal is separate from fresh material supply; existing solid residuals retain their own haul.
+    from .._lca import gwp_eol_case_bindings
+    for name, factor in gwp_eol_case_bindings[result.technology].items():
+        if name not in inventory:
+            continue
+        record = inventory[name]
+        disposal_item = qs.ImpactItem(
+            ID=tag+'_'+name+'_eol_item', functional_unit=record['unit'], GWP=gwp_dict[factor])
+        other_items[disposal_item.ID] = record['quantity']*lifetime
+
+    lca = qs.LCA(
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24), **other_items)
+    # Native discovery covers boundary streams; explicit entries retain selected internal streams.
+    for item in stream_items:
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
+    return record_native_lca(result, lca, main_products, missing=missing, notes=notes)

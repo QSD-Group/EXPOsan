@@ -65,7 +65,7 @@ class CompostConfig:
 
 
 def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None,
-                  characterization=None, bulking_composition=None):
+                  characterization=None, bulking_composition=None, with_lca=True):
     """Return a Result. Capacity excludes separately purchased bulking agent.
 
     Equipment and land handle the full feed + bulking mixture. PaCTEA predicts
@@ -197,7 +197,7 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
         streams['emissions'].update(NH3=ammonia,N2=nitrogen_gas)
         inventory.update(ammonia_kg=ammonia*h,nitrogen_gas_kg=nitrogen_gas*h,
                          inoculum_kg=inoculum*h)
-    return Result('Composting-ASP',f,e,capacity_tpd,equipment,streams,inventory,
+    result = Result('Composting-ASP',f,e,capacity_tpd,equipment,streams,inventory,
                   dict(mixture_tpd=mixture*24/1000, active_volume_m3=active_volume,
                        curing_volume_m3=curing_volume, retained_carbon_kg_h=carbon-carbon_lost,
                        product_solids_fraction=1-c.product_moisture,
@@ -221,6 +221,82 @@ def create_system(capacity_tpd, *, feedstock='food', config=None, economics=None
                          'PaCTEA retains published kinetic/stoichiometric defaults; carbon/nitrogen residuals and final-water adjustment are reported in conversion diagnostics.',
                          'Carbon intensity includes direct treatment emissions; soil carbon, fertilizer displacement, transport and construction need explicit additions.',
                          'Marketable fraction represents outlet quality; no pathogen, metals or nutrient certification is predicted.'])
+    if with_lca:
+        create_lca(result)
+    return result
+
+
+
+
+
+def create_lca(result, *, ID=None):
+    """Build native stream-linked LCA after equipment simulation and TEA."""
+    if ID is None and getattr(result, 'native_lca', None) is not None:
+        return result.native_lca
+    import qsdsan as qs
+    from ._lca import gwp_dict, record_native_lca
+    if getattr(result, 'native_system', None) is None:
+        from ._native import to_qsdsan
+        to_qsdsan(result, ID=ID, build_only=True)
+    sys, streams = result.native_system, result.native_streams
+    _, tea = result.tea(native_system=sys, return_tea=True)
+    lifetime = tea.duration[1]-tea.duration[0]
+    tag = ID or sys.ID
+    GWP = qs.ImpactIndicator.get_indicator('GWP') or qs.ImpactIndicator(
+        'GWP', alias='GlobalWarmingPotential', method='GREET 2026 / ecoinvent / literature',
+        category='environmental impact', unit='kg CO2-eq')
+    feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_feedstock_item', linked_stream=streams['feedstock'],
+        GWP=gwp_dict['avoided_landfill'])
+    trans_feedstock_item = qs.StreamImpactItem(
+        ID=tag+'_trans_feedstock_item', linked_stream=streams['feedstock_trans_surrogate'],
+        functional_unit='tonne*km', GWP=gwp_dict['trans_feedstock'],
+        flow_getter=lambda s: s.F_mass/1000*result.economics.feedstock_transport_distance_km)
+    process_water_item = qs.StreamImpactItem(
+        ID=tag+'_process_water_item', linked_stream=streams['makeup_water'],
+        GWP=gwp_dict['process_water'])
+
+    bulking_item = qs.StreamImpactItem(
+        ID=tag+'_bulking_item', linked_stream=streams['bulking_agent'], GWP=gwp_dict['bulking'])
+    residue_item = qs.StreamImpactItem(
+        ID=tag+'_residue_item', linked_stream=streams['residue'], GWP=gwp_dict['compost_reject_disposal'])
+    emissions_item = qs.StreamImpactItem(
+        ID=tag+'_emissions_item', linked_stream=streams['emissions'], GWP=1.,
+        flow_getter=lambda s: float(s.imass['CH4'])*gwp_dict['biogenic_methane']
+            +float(s.imass['N2O'])*gwp_dict['n2o']+float(s.imass['NH3'])*gwp_dict['ammonia_indirect'])
+    compost_item = qs.StreamImpactItem(
+        ID=tag+'_compost_item', linked_stream=streams['compost_product'],
+        GWP=-gwp_dict['avoided_compost_supply'])
+    stream_items = [feedstock_item, trans_feedstock_item, process_water_item,
+        bulking_item, residue_item, emissions_item, compost_item]
+    if 'inoculum' in streams:
+        inoculum_item = qs.StreamImpactItem(
+            ID=tag+'_inoculum_item', linked_stream=streams['inoculum'], GWP=gwp_dict['inoculum'])
+        stream_items.append(inoculum_item)
+    main_products = (streams['compost_product'],)
+    notes = ['Functional unit: kg final marketable compost at modeled moisture.',
+             'Compost supply credit uses the ecoinvent global market; product CI excludes its own displacement.',
+             'Biogenic CO2 balanced by biomass uptake; CH4/N2O and indirect NH3 emissions retained.']
+
+    e_item = qs.ImpactItem(ID=tag+'_e_item', functional_unit='kWh', GWP=gwp_dict['electricity'])
+    steam_item = qs.ImpactItem(ID=tag+'_steam_item', functional_unit='MJ', GWP=gwp_dict['steam'])
+    cooling_item = qs.ImpactItem(ID=tag+'_cooling_item', functional_unit='MJ', GWP=gwp_dict['cooling'])
+    other_items = {
+        e_item.ID: lambda: (sys.get_electricity_consumption()-sys.get_electricity_production())*lifetime,
+        steam_item.ID: lambda: sys.get_heating_duty()/1000*lifetime,
+        cooling_item.ID: lambda: sys.get_cooling_duty()/1000*lifetime,
+    }
+
+    diesel_item = qs.ImpactItem(ID=tag+'_diesel_item', functional_unit='L', GWP=gwp_dict['diesel_total_L'])
+    other_items[diesel_item.ID] = lambda: result.inventory_annual.get('diesel_l',0.)*lifetime
+
+    lca = qs.LCA(
+        system=sys, lifetime=lifetime, indicators=(GWP,), simulate_system=False,
+        uptime_ratio=sys.operating_hours/(365*24), **other_items)
+    for item in stream_items:
+        if item.linked_stream not in lca.lca_streams:
+            lca.lca_streams.append(item.linked_stream)
+    return record_native_lca(result, lca, main_products, notes=notes)
 
 
 if __name__ == '__main__':

@@ -112,6 +112,8 @@ class PyrolysisConfig:
     # replace the Table 5 targets. Ash remains a separate conserved stream.
     yield_targets_daf: dict | None = None
     calibration_source: str = ''
+    flue_gas_desulfurization: bool = True
+    scrubber_options: dict | None = None
     rin_credit_case: str = 'D3_D7'
     rin_eligible_fraction: float = 1.
     rin_retained_share: float = 1.
@@ -187,9 +189,12 @@ def operating_prices():
         ash_disposal=(18., 2007, 'USD/short ton', 1/(2000*LB)),
         solids_disposal=(18., 2007, 'USD/short ton', 1/(2000*LB)),
         wastewater_disposal=(2.07, 2007, 'USD/100 ft3', 1/(100*.028316846592)),
+        # USGS MCS2024 Lime: 2020 quicklime at-plant value=$131.4/metric tonne.
+        # https://pubs.usgs.gov/periodicals/mcs2024/mcs2024-lime.pdf
+        scrubber_lime=(131.4, 2020, 'USD/metric tonne', .001),
     )
-    return {k:dict(source=HYDROGEN_CATALYST_REPORT if k == 'hydrogen_catalysts' else REPORT,
-        locator='Table 2-3' if k == 'hydrogen_catalysts' else 'Table 14', original_value=v,
+    return {k:dict(source=('https://pubs.usgs.gov/periodicals/mcs2024/mcs2024-lime.pdf' if k == 'scrubber_lime' else HYDROGEN_CATALYST_REPORT if k == 'hydrogen_catalysts' else REPORT),
+        locator=('Salient Statistics, 2020 quicklime' if k == 'scrubber_lime' else 'Table 2-3' if k == 'hydrogen_catalysts' else 'Table 14'), original_value=v,
         original_year=y, original_unit=u, year_factor=index[2020]/index[y],
         index='QSDsan PCEPI', target_year=2020,
         price_2020=v*factor*index[2020]/index[y],

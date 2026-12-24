@@ -13,7 +13,7 @@ for license details.
 from uuid import uuid4
 
 
-def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
+def to_qsdsan(result, factors=None, *, ID=None, avoided_disposal_kg_co2e_t=0., build_only=False):
     """Return ``(system, lca, streams)`` without changing the global thermo.
 
     This adapter is a fixed design snapshot. Rebuild after changing inputs.
@@ -25,7 +25,8 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
     import thermosteam as tmo
     import biosteam as bst
     import qsdsan as qs
-    result.lca(factors, avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t)
+    if not build_only:
+        result.lca(factors, avoided_disposal_kg_co2e_t=avoided_disposal_kg_co2e_t)
     tag = ID or 'alternative_'+uuid4().hex[:10]
     chemicals = [tmo.Chemical(i) for i in ('Water','CH4','CO2','O2','N2O','NH3','N2')]
     for name in ('VS','Ash','DryMatter'):
@@ -142,6 +143,10 @@ def to_qsdsan(result, factors, *, ID=None, avoided_disposal_kg_co2e_t=0.):
     streams['transported_feedstock'] = received
     streams['feedstock_trans_surrogate'] = transport.ins[1]
     result.design['feedstock_transport'] = transport.feedstock_transport_basis
+    if build_only:
+        result.native_system = system
+        result.native_streams = streams
+        return system, None, streams
     indicator = qs.ImpactIndicator(tag+'_GWP', unit='kg CO2-eq')
     lca = qs.LCA(system, lifetime=result.economics.lifetime, indicators=(indicator,),
                  uptime_ratio=system.operating_hours/(365*24), simulate_system=False)

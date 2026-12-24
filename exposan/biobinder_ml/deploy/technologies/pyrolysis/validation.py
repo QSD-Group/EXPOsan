@@ -143,9 +143,26 @@ def review_system(result):
     if ratios and min(ratios)<.1:
         gaps.append('At least one Appendix B item is scaled below one tenth of the design basis; small-plant extrapolation needs vendor review.')
     hck_hydrogen = float(streams['hydrocracker_hydrogen'].F_mass)/max(group_mass(product,RAW_IDS),1e-12) if 'hydrocracker_hydrogen' in streams else 0.
+    scrubber_review = {'enabled':False}
+    if result.config.flue_gas_desulfurization:
+        scrubber = streams['raw_flue_gas'].sink
+        raw_so2 = float(streams['raw_flue_gas'].imass['SO2'])
+        emitted_so2 = float(streams['stack_gas'].imass['SO2'])
+        expected = raw_so2*(1-scrubber.config.removal)
+        energy_error = (sum(net_h(s) for s in scrubber.outs)
+            -sum(net_h(s) for s in scrubber.ins)-scrubber.power_utility.rate*3600
+            -sum(h.unit_duty for h in scrubber.heat_utilities))
+        if abs(emitted_so2-expected)>tolerance: failures.append('FGD SO2 removal')
+        if abs(energy_error)>.1: failures.append('FGD energy balance')
+        if not scrubber.cost_metadata()['within_reference_flow_range']:
+            gaps.append('Spray-tower standard gas flow is outside the EPA 0.7-47 m3/s reference range.')
+        scrubber_review = dict(enabled=True,inlet_SO2_kg_h=raw_so2,
+            emitted_SO2_kg_h=emitted_so2,removal_fraction=scrubber.config.removal,
+            energy_residual_kJ_h=float(energy_error))
     return dict(numerical_checks_passed=not failures,failures=failures,
         comparison_ready=False,interpretation_gaps=gaps,
         molecular_review=molecular,
+        flue_gas_scrubber=scrubber_review,
         mass_residual_kg_h=float(mass_out-mass_in),element_residual_kg_h=dict(zip(ELEMENTS,map(float,residual))),
         ash_residual_kg_h=float(ash),unit_mass_residuals_kg_h=unit_residuals,
         unit_max_element_residual_kg_h={k:float(np.max(np.abs(v))) for k,v in unit_elements.items()},
